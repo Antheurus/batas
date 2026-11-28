@@ -65,5 +65,7 @@ process.env.BATAS_CLAUDE_HOME = claudeHome;
 process.env.BATAS_STATE_DIR = join(root, "state");
 process.env.BATAS_PROJECT_ROOTS = repos;
 process.env.BATAS_TEST_ROOT = root;
+// A path override inherited from the caller's shell would make the suite and every subprocess it spawns read the live files, not the copies above.
+for (const k of ["BATAS_TRIGGERS", "BATAS_TRIGGERS_HISTORY", "BATAS_RETIRED_IDS"]) delete process.env[k];
 // Semantic search needs batasd with both models; tests/semantic.test.ts starts one when BATAS_SEMANTIC=1.
 if (process.env.BATAS_SEMANTIC !== "1") process.env.BATAS_NO_DAEMON = "1";

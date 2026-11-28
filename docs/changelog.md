@@ -1,5 +1,9 @@
 # batas Changelog
 
+## v0.28.2 — Test suite no longer breaks on shell variables or a busy machine
+
+- Internal change, no user-visible effect: `just check` ignores a `BATAS_TRIGGERS` exported in your shell, and the speed tests no longer fail when the machine is busy; they still fail if the hook really gets slower.
+
 ## v0.28.1 — Kelompok pembanding: sekarang bisa dilihat bagian mana yang benar-benar bekerja
 
 - Sekitar 20% sesi sengaja tidak mendapat pengingat `recall` setelah tool gagal, dan sekitar 20% sesi lain mendapat `recall`/`check` yang masih tersembunyi di balik `ToolSearch`, seperti sebelum v0.28.0. Pembagiannya acak dan tetap per sesi.
