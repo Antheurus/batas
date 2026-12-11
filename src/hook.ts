@@ -87,6 +87,240 @@ export function fromCodex(input: HookInput): HookInput {
     : { ...input, tool_name: "Write", tool_input: { file_path: first.path, content: first.op === "Add" ? text + "\n" : "" } };
 }
 
+export type AntigravityRaw = HookInput & {
+  conversationId?: string;
+  workspacePaths?: string[];
+  transcriptPath?: string;
+  artifactDirectoryPath?: string;
+  modelName?: string;
+  lastUserInput?: string;
+  hookEventName?: string;
+  invocationNum?: number;
+  initialNumSteps?: number;
+  executionNum?: number;
+  terminationReason?: string;
+  fullyIdle?: boolean;
+  continuationActive?: boolean;
+  toolCall?: {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+  };
+};
+
+export type AntigravityContext = {
+  event: string;
+  toolName?: string;
+  skip?: boolean;
+};
+
+export function isAntigravity(raw: AntigravityRaw): boolean {
+  return (
+    typeof raw.hookEventName === "string" ||
+    typeof raw.conversationId === "string" ||
+    raw.toolCall !== undefined ||
+    raw.invocationNum !== undefined ||
+    raw.continuationActive !== undefined
+  );
+}
+
+function stripUserRequestTag(text: string): string {
+  const trimmed = text.trim();
+  const match = /^<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>$/.exec(trimmed);
+  return match ? match[1]!.trim() : trimmed;
+}
+
+function strArg(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function readUntruncatedContent(transcriptPath: string, stepIndex: number): string | undefined {
+  if (basename(transcriptPath) === "transcript_full.jsonl") return undefined;
+  const fullPath = join(dirname(transcriptPath), "transcript_full.jsonl");
+  if (!existsSync(fullPath)) return undefined;
+  try {
+    const lines = readFileSync(fullPath, "utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]?.trim();
+      if (!line) continue;
+      let row: { step_index?: unknown; content?: unknown };
+      try {
+        row = JSON.parse(line) as { step_index?: unknown; content?: unknown };
+      } catch {
+        continue;
+      }
+      if (row.step_index === stepIndex && typeof row.content === "string") return row.content;
+    }
+  } catch {}
+  return undefined;
+}
+
+export function readAntigravityLastReply(transcriptPath: string | undefined): string | undefined {
+  if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
+  try {
+    const lines = readFileSync(transcriptPath, "utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]?.trim();
+      if (!line) continue;
+      let row: { type?: unknown; content?: unknown; step_index?: unknown; truncated_fields?: unknown };
+      try {
+        row = JSON.parse(line) as { type?: unknown; content?: unknown; step_index?: unknown; truncated_fields?: unknown };
+      } catch {
+        continue;
+      }
+      if (row.type === "USER_INPUT") return undefined;
+      if (row.type === "PLANNER_RESPONSE" && typeof row.content === "string" && row.content.trim()) {
+        const truncated = Array.isArray(row.truncated_fields) && row.truncated_fields.includes("content");
+        if (truncated && typeof row.step_index === "number") {
+          const full = readUntruncatedContent(transcriptPath, row.step_index);
+          if (full) return full;
+        }
+        return row.content;
+      }
+    }
+  } catch {}
+  return undefined;
+}
+
+function mapAntigravityTool(name: string, args: Record<string, unknown>): { tool_name: string; tool_input?: HookInput["tool_input"] } {
+  if (name === "run_command") return { tool_name: "Bash", tool_input: { command: strArg(args.CommandLine) } };
+  if (name === "read_file") return { tool_name: "Read", tool_input: { file_path: strArg(args.Path) } };
+  if (name === "view_file") return { tool_name: "Read", tool_input: { file_path: strArg(args.AbsolutePath) ?? strArg(args.Path) } };
+  if (name === "write_file") return { tool_name: "Write", tool_input: { file_path: strArg(args.Path), content: strArg(args.Content) } };
+  if (name === "write_to_file") {
+    return {
+      tool_name: "Write",
+      tool_input: { file_path: strArg(args.TargetFile) ?? strArg(args.Path), content: strArg(args.CodeContent) ?? strArg(args.Content) },
+    };
+  }
+  if (name === "edit_file") {
+    const rawEdits = Array.isArray(args.Edits) ? args.Edits : [];
+    const edits = rawEdits
+      .map((item) => (item && typeof item === "object" ? { new_string: strArg((item as Record<string, unknown>).Replacement) ?? strArg((item as Record<string, unknown>).new_string) } : {}))
+      .filter((e) => typeof e.new_string === "string");
+    return {
+      tool_name: "Edit",
+      tool_input: {
+        file_path: strArg(args.Path),
+        new_string: strArg(args.Replacement),
+        ...(edits.length ? { edits } : {}),
+      },
+    };
+  }
+  if (name === "replace_file_content") {
+    return {
+      tool_name: "Edit",
+      tool_input: {
+        file_path: strArg(args.TargetFile) ?? strArg(args.Path),
+        new_string: strArg(args.ReplacementContent) ?? strArg(args.Replacement),
+      },
+    };
+  }
+  if (name === "multi_replace_file_content") {
+    const rawChunks = Array.isArray(args.ReplacementChunks) ? args.ReplacementChunks : [];
+    const edits = rawChunks
+      .map((item) => (item && typeof item === "object" ? { new_string: strArg((item as Record<string, unknown>).ReplacementContent) } : {}))
+      .filter((e) => typeof e.new_string === "string");
+    return {
+      tool_name: "MultiEdit",
+      tool_input: {
+        file_path: strArg(args.TargetFile) ?? strArg(args.Path),
+        ...(edits.length ? { edits } : {}),
+      },
+    };
+  }
+  if (name === "invoke_subagent") return { tool_name: "Agent", tool_input: { prompt: strArg(args.Prompt) } };
+  if (name === "call_mcp_tool") {
+    const server = strArg(args.ServerName);
+    const tool = strArg(args.ToolName);
+    const mcpArgs =
+      args.Arguments && typeof args.Arguments === "object" && !Array.isArray(args.Arguments)
+        ? (args.Arguments as HookInput["tool_input"])
+        : undefined;
+    return { tool_name: server && tool ? `mcp__${server}__${tool}` : "call_mcp_tool", tool_input: mcpArgs };
+  }
+  return { tool_name: name, tool_input: args as HookInput["tool_input"] };
+}
+
+export function fromAntigravity(raw: AntigravityRaw): { input: HookInput; agy?: AntigravityContext } {
+  if (!isAntigravity(raw)) return { input: raw };
+  const event = raw.hookEventName ?? "";
+  const base: HookInput = {
+    session_id: raw.conversationId ?? "",
+    cwd: raw.cwd || raw.workspacePaths?.[0],
+    transcript_path: raw.transcriptPath,
+  };
+  if (event === "PreInvocation") {
+    if ((raw.invocationNum ?? 0) > 0) return { input: { ...base, hook_event_name: event }, agy: { event, skip: true } };
+    const prompt = raw.lastUserInput ? stripUserRequestTag(raw.lastUserInput) : "";
+    if (!prompt) return { input: { ...base, hook_event_name: event }, agy: { event, skip: true } };
+    return { input: { ...base, hook_event_name: "UserPromptSubmit", prompt }, agy: { event } };
+  }
+  if (event === "PreToolUse" || event === "PostToolUse") {
+    const call = raw.toolCall ?? {};
+    const mapped = mapAntigravityTool(call.name ?? "", call.args ?? {});
+    return {
+      input: {
+        ...base,
+        hook_event_name: event,
+        ...mapped,
+        ...(raw.error ? { error: raw.error } : {}),
+      },
+      agy: { event, toolName: call.name },
+    };
+  }
+  if (event === "Stop") {
+    if (raw.terminationReason && raw.terminationReason !== "NO_TOOL_CALL") {
+      return { input: { ...base, hook_event_name: "Stop", stop_hook_active: true }, agy: { event, skip: true } };
+    }
+    const stop_hook_active = Boolean(raw.continuationActive);
+    const last_assistant_message = stop_hook_active ? undefined : readAntigravityLastReply(raw.transcriptPath);
+    return {
+      input: { ...base, hook_event_name: "Stop", stop_hook_active, last_assistant_message },
+      agy: { event },
+    };
+  }
+  return { input: { ...base, hook_event_name: event }, agy: { event, skip: true } };
+}
+
+// Antigravity parses hook stdout as strict protojson (unknown top-level keys fail open), so every event emits only
+// the exact fields defined in agy-customizations/docs/hooks.md.
+export function toAntigravity(agy: AntigravityContext, output: object): object {
+  const o = output as {
+    decision?: string;
+    reason?: string;
+    hookSpecificOutput?: {
+      permissionDecision?: string;
+      permissionDecisionReason?: string;
+      additionalContext?: string;
+      updatedInput?: { prompt?: string };
+    };
+  };
+  if (agy.event === "PreInvocation") {
+    const ctx = o.hookSpecificOutput?.additionalContext;
+    return ctx ? { injectSteps: [{ systemMessage: { systemMessage: ctx } }] } : {};
+  }
+  if (agy.event === "PreToolUse") {
+    const spec = o.hookSpecificOutput;
+    const rawDecision = spec?.permissionDecision ?? o.decision ?? "allow";
+    const decision =
+      rawDecision === "deny" || rawDecision === "ask" || rawDecision === "force_ask" ? rawDecision : "allow";
+    const reason = spec?.permissionDecisionReason ?? spec?.additionalContext ?? o.reason;
+    const prompt = agy.toolName === "invoke_subagent" ? spec?.updatedInput?.prompt : undefined;
+    return {
+      decision,
+      ...(reason ? { reason } : {}),
+      ...(prompt ? { overwrite: { Prompt: prompt } } : {}),
+    };
+  }
+  if (agy.event === "PostToolUse") return {};
+  if (agy.event === "Stop") {
+    if (o.decision === "block" && o.reason) return { decision: "continue", reason: o.reason };
+    return {};
+  }
+  return {};
+}
+
 // lastPrompt is what the PROMPT hook injected most recently — the only thing "batas nyasar" can be about, since the
 // user never sees the rules fired by the agent's own tool calls.
 // touched is every file this session wrote through a file tool — what tells its dirty files from another session's.
@@ -1301,12 +1535,20 @@ async function main() {
   }
   const started = performance.now();
   let input: HookInput = {};
+  let agy: AntigravityContext | undefined;
   let result: { output: object; fired: string[] } = { output: {}, fired: [] };
   let error: string | undefined;
   let semantic: SemanticHit[] | undefined;
   let semanticState: "warm" | "cold" | undefined;
   try {
-    input = fromCodex(fromCursor(JSON.parse(await Bun.stdin.text()) as HookInput));
+    const raw = JSON.parse(await Bun.stdin.text()) as AntigravityRaw;
+    const translated = fromAntigravity(raw);
+    agy = translated.agy;
+    if (agy?.skip) {
+      process.stdout.write("{}");
+      return;
+    }
+    input = fromCodex(fromCursor(translated.input));
     const dispatching = input.hook_event_name === "PreToolUse" && (input.tool_name === "Agent" || input.tool_name === "Task") && !!input.tool_input?.prompt && process.env.BATAS_NO_SUBAGENT_BRIEF !== "1";
     const prompting = (input.hook_event_name === "UserPromptSubmit" && !!input.prompt && !SYSTEM_PROMPT.test(input.prompt)) || dispatching;
     // Sent before the corpus is read, so the daemon encodes while this process parses; whatever is left of the prompt
@@ -1330,7 +1572,8 @@ async function main() {
     error = err instanceof Error ? `${err.message} @ ${err.stack?.split("\n")[1]?.trim() ?? "?"}` : String(err);
     console.error(`batas hook error: ${error}`);
   }
-  process.stdout.write(JSON.stringify(result.output));
+  const wire = agy ? toAntigravity(agy, result.output) : result.output;
+  process.stdout.write(JSON.stringify(wire));
   try {
     appendHookLog({
       ts: new Date().toISOString(),
@@ -1342,7 +1585,7 @@ async function main() {
       ms: Math.round(performance.now() - started),
       bytes: injectedBytes(result.output),
       ...logFlags(input, process.env.CLAUDE_CODE_ENTRYPOINT),
-      ...(input.cursor_version ? { client: "cursor" } : {}),
+      ...(agy ? { client: "antigravity" } : input.cursor_version ? { client: "cursor" } : {}),
       ...(semanticState ? { semantic: semanticState } : {}),
       // whether a prompt reaches the hook with its pasted blocks still tagged, which ownWords relies on
       ...(input.prompt?.includes("<pasted_content id=") ? { pasted: true } : {}),

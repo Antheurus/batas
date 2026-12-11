@@ -1,5 +1,13 @@
 # batas Changelog
 
+## v0.29.0 — Dukungan native hook Antigravity di batas
+
+- Hook `batas` sekarang mendukung Antigravity secara native di `PreInvocation`, `PreToolUse`, `PostToolUse`, dan `Stop` dengan output strict protojson (tidak lagi butuh shim Python tambahan dan tidak gagal-buka karena key yang tidak dikenal).
+- `PreInvocation` hanya berjalan sekali di awal turn (`invocationNum == 0`), `Stop` membaca balasan terakhir dari transkrip Antigravity (termasuk `transcript_full.jsonl` jika terpotong) dan hanya memblokir maksimal sekali saat `continuationActive` false, serta `PostToolUse` mencatat `batas.record` dan file yang disentuh shell tanpa menimpa output tool.
+- Tidak perlu tindakan tambahan selain memulai sesi Antigravity baru agar `hooks.json` dan rule `batas-first.md` yang diperbarui aktif.
+
+---
+
 ## v0.28.2 — Test suite no longer breaks on shell variables or a busy machine
 
 - Internal change, no user-visible effect: `just check` ignores a `BATAS_TRIGGERS` exported in your shell, and the speed tests no longer fail when the machine is busy; they still fail if the hook really gets slower.

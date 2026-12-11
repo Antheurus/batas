@@ -9,7 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { config } from "../src/config.ts";
-import { captureCorrection, evaluate, fromCodex, fromCursor, heldOut, lateSemantic, logFlags, ownWords } from "../src/hook.ts";
+import { captureCorrection, evaluate, fromAntigravity, fromCodex, fromCursor, heldOut, lateSemantic, logFlags, ownWords, readAntigravityLastReply, toAntigravity } from "../src/hook.ts";
 import { answers, attribute, compareRules, injectedHeadline, type RuleResult, type RulesRun } from "../scripts/delivery-eval.ts";
 import { auditPrompts } from "../scripts/prompt-audit.ts";
 import { gitIndex, judgePath, namedPaths, resolveRoot } from "../scripts/memory-audit.ts";
@@ -1780,6 +1780,175 @@ describe("collision guard blocks", () => {
     expect(fromCodex(bash)).toBe(bash);
     const junk = patch("not a patch");
     expect(fromCodex(junk)).toBe(junk);
+  });
+
+  test("Antigravity PreInvocation, PreToolUse, PostToolUse, and Stop translate cleanly to strict protojson", () => {
+    const dir = mkdtempSync(join(tmpdir(), "batas-agy-"));
+    Bun.spawnSync(["git", "init", "-q", dir]);
+    const t = new Triggers({
+      "lessons:B56": { cmd: [String.raw`(^|[;&|(]\s*)echo\s+={2,}`], prompt: ["cetak banner"], reply: ["I ran git reset --hard"] },
+      "gotcha:E35": { path: ["**/{justfile,Justfile,Makefile}"] },
+    });
+
+    const preInv0 = fromAntigravity({
+      conversationId: "agy-1",
+      workspacePaths: [dir],
+      hookEventName: "PreInvocation",
+      invocationNum: 0,
+      lastUserInput: "<USER_REQUEST>\ntolong cetak banner dulu\n</USER_REQUEST>",
+    });
+    expect(preInv0.agy).toEqual({ event: "PreInvocation" });
+    expect(preInv0.input.hook_event_name).toBe("UserPromptSubmit");
+    expect(preInv0.input.prompt).toBe("tolong cetak banner dulu");
+    const preInvWire = toAntigravity(preInv0.agy!, evaluate(preInv0.input, store, t).output) as {
+      injectSteps?: { systemMessage?: { systemMessage?: string } }[];
+    };
+    expect(Object.keys(preInvWire)).toEqual(["injectSteps"]);
+    expect(preInvWire.injectSteps?.[0]?.systemMessage?.systemMessage).toContain("lessons:B56");
+
+    const preInvMiss = fromAntigravity({
+      conversationId: "agy-miss",
+      workspacePaths: [dir],
+      hookEventName: "PreInvocation",
+      invocationNum: 0,
+      lastUserInput: "halo apa kabar",
+    });
+    expect(toAntigravity(preInvMiss.agy!, evaluate(preInvMiss.input, store, t).output)).toEqual({});
+
+    const preInvLater = fromAntigravity({
+      conversationId: "agy-1",
+      workspacePaths: [dir],
+      hookEventName: "PreInvocation",
+      invocationNum: 1,
+      lastUserInput: "tolong cetak banner dulu",
+    });
+    expect(preInvLater.agy?.skip).toBe(true);
+
+    const preToolCmd = fromAntigravity({
+      conversationId: "agy-2",
+      workspacePaths: [dir],
+      hookEventName: "PreToolUse",
+      toolCall: { id: "t1", name: "run_command", args: { CommandLine: "echo ===" } },
+    });
+    const preToolWire = toAntigravity(preToolCmd.agy!, evaluate(preToolCmd.input, store, t).output) as {
+      decision?: string;
+      reason?: string;
+    };
+    expect(preToolWire.decision).toBe("allow");
+    expect(preToolWire.reason).toContain("lessons:B56");
+    expect(Object.keys(preToolWire).every((k) => ["decision", "reason", "permissionOverrides", "overwrite"].includes(k))).toBe(true);
+
+    const preToolMiss = fromAntigravity({
+      conversationId: "agy-2",
+      workspacePaths: [dir],
+      hookEventName: "PreToolUse",
+      toolCall: { id: "t2", name: "run_command", args: { CommandLine: "ls -la" } },
+    });
+    expect(toAntigravity(preToolMiss.agy!, evaluate(preToolMiss.input, store, t).output)).toEqual({ decision: "allow" });
+
+    const preToolEdit = fromAntigravity({
+      conversationId: "agy-3",
+      workspacePaths: [dir],
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "t3",
+        name: "edit_file",
+        args: { Path: join(dir, "justfile"), Edits: [{ Target: "a", Replacement: "b" }] },
+      },
+    });
+    expect(preToolEdit.input.tool_name).toBe("Edit");
+    expect(preToolEdit.input.tool_input?.edits).toEqual([{ new_string: "b" }]);
+    const preEditWire = toAntigravity(preToolEdit.agy!, evaluate(preToolEdit.input, store, t).output) as {
+      decision?: string;
+      reason?: string;
+    };
+    expect(preEditWire.decision).toBe("allow");
+    expect(preEditWire.reason).toContain("gotcha:E35");
+
+    const preReplace = fromAntigravity({
+      conversationId: "agy-3b",
+      workspacePaths: [dir],
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "t3b",
+        name: "replace_file_content",
+        args: { TargetFile: join(dir, "justfile"), ReplacementContent: "x" },
+      },
+    });
+    expect(preReplace.input.tool_name).toBe("Edit");
+    expect(preReplace.input.tool_input).toEqual({ file_path: join(dir, "justfile"), new_string: "x" });
+
+    const postMcp = fromAntigravity({
+      conversationId: "agy-rec",
+      workspacePaths: [dir],
+      hookEventName: "PostToolUse",
+      toolCall: {
+        id: "t4",
+        name: "call_mcp_tool",
+        args: { ServerName: "batas", ToolName: "record", Arguments: { type: "feedback", name: "x" } },
+      },
+    });
+    expect(postMcp.input.tool_name).toBe("mcp__batas__record");
+    expect(toAntigravity(postMcp.agy!, evaluate(postMcp.input, store, t).output)).toEqual({});
+    const recState = JSON.parse(readFileSync(join(config.sessionsDir, "agy-rec.json"), "utf8")) as { recordedAt?: number };
+    expect(typeof recState.recordedAt).toBe("number");
+
+    const tp = join(dir, "transcript.jsonl");
+    const tpFull = join(dir, "transcript_full.jsonl");
+    writeFileSync(
+      tp,
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "hi" }),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: "truncated...", truncated_fields: ["content"] }),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      tpFull,
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "hi" }),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", content: "I ran git reset --hard right now." }),
+      ].join("\n") + "\n",
+    );
+    expect(readAntigravityLastReply(tp)).toBe("I ran git reset --hard right now.");
+
+    const stopHit = fromAntigravity({
+      conversationId: "agy-stop",
+      workspacePaths: [dir],
+      transcriptPath: tp,
+      hookEventName: "Stop",
+      terminationReason: "NO_TOOL_CALL",
+      continuationActive: false,
+    });
+    const stopWire = toAntigravity(stopHit.agy!, evaluate(stopHit.input, store, t).output) as {
+      decision?: string;
+      reason?: string;
+    };
+    expect(stopWire.decision).toBe("continue");
+    expect(stopWire.reason).toContain("lessons:B56");
+
+    const stopCont = fromAntigravity({
+      conversationId: "agy-stop",
+      workspacePaths: [dir],
+      transcriptPath: tp,
+      hookEventName: "Stop",
+      terminationReason: "NO_TOOL_CALL",
+      continuationActive: true,
+    });
+    expect(toAntigravity(stopCont.agy!, evaluate(stopCont.input, store, t).output)).toEqual({});
+
+    const stopCanceled = fromAntigravity({
+      conversationId: "agy-stop",
+      workspacePaths: [dir],
+      transcriptPath: tp,
+      hookEventName: "Stop",
+      terminationReason: "USER_CANCELED",
+      continuationActive: false,
+    });
+    expect(stopCanceled.agy?.skip).toBe(true);
+
+    const claude = { session_id: "c", hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir };
+    expect(fromAntigravity(claude).agy).toBeUndefined();
+    expect(fromAntigravity(claude).input).toBe(claude);
   });
 
   test("files a Bash command or script changed are attributed to the session that ran it", () => {
