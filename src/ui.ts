@@ -366,6 +366,16 @@ export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Res
     });
   }
 
+  if (req.method === "GET" && (pathname === "/favicon.svg" || pathname === "/logo.svg")) {
+    const svgPath = join(import.meta.dir, "..", "assets", "logo-batas.svg");
+    if (existsSync(svgPath)) {
+      return new Response(readFileSync(svgPath, "utf8"), {
+        status: 200,
+        headers: { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "no-cache" },
+      });
+    }
+  }
+
   if (req.method === "GET" && pathname === "/api/overview") {
     const store = refreshStore();
     const muted = mutedIds();

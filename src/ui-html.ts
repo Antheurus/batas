@@ -5,6 +5,7 @@ export function uiHtml(): string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>batas — Guardrail Workbench</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -75,11 +76,11 @@ export function uiHtml(): string {
     border: 0; background: transparent; padding: 0;
   }
   .brand-mark {
-    width: 30px; height: 30px; border-radius: 9px;
-    background: var(--obsidian); color: #fff;
-    display: grid; place-items: center;
-    box-shadow: 0 1px 2px rgba(16,24,40,0.2);
+    width: 32px; height: 32px; border-radius: 9px;
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
   }
+  .brand-mark svg { width: 32px; height: 32px; display: block; }
   .topnav { display: flex; align-items: center; gap: 4px; }
   .nav-btn {
     border: 0; background: transparent; color: var(--ink-2);
@@ -377,9 +378,24 @@ export function uiHtml(): string {
     <div class="topbar-left">
       <button class="brand" id="brand-home" type="button">
         <span class="brand-mark">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <svg viewBox="0 0 128 128" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="bm-tile" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#171A1F" />
+                <stop offset="100%" stop-color="#0B0D10" />
+              </linearGradient>
+              <linearGradient id="bm-spark" x1="42" y1="42" x2="86" y2="86" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#34F59E" />
+                <stop offset="100%" stop-color="#16C775" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#bm-tile)" />
+            <path d="M52 25 H38 C28.6 25 22 31.6 22 41 V87 C22 96.4 28.6 103 38 103 H52 C55.9 103 59 99.9 59 96 C59 92.1 55.9 89 52 89 H41 C37.7 89 36 87.3 36 84 V44 C36 40.7 37.7 39 41 39 H52 C55.9 39 59 35.9 59 32 C59 28.1 55.9 25 52 25 Z" fill="#FFFFFF" />
+            <path d="M76 25 H90 C99.4 25 106 31.6 106 41 V87 C106 96.4 99.4 103 90 103 H76 C72.1 103 69 99.9 69 96 C69 92.1 72.1 89 76 89 H87 C90.3 89 92 87.3 92 84 V44 C92 40.7 90.3 39 87 39 H76 C72.1 39 69 35.9 69 32 C69 28.1 72.1 25 76 25 Z" fill="#FFFFFF" />
+            <rect x="48" y="48" width="32" height="32" rx="9" transform="rotate(45 64 64)" fill="url(#bm-spark)" />
+          </svg>
         </span>
-        <span>batas</span>
+        <span style="font-weight:800;font-size:17px;letter-spacing:-0.035em">batas</span>
       </button>
       <nav class="topnav" aria-label="Primary">
         <button class="nav-btn active" data-view="overview">Overview</button>

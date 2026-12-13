@@ -1,5 +1,12 @@
 # batas Changelog
 
+## v0.31.2 — Logo custom batas (icon, lockup light/dark, & favicon webapp)
+
+- Mengganti ikon perisai generik dengan logo custom **batas** (squircle obsidian + bingkai isolasi putih tebal `[ ]` + inti belah-ketupat mint elektrik `#34F59E`) pada topbar dan `/favicon.svg` di `http://127.0.0.1:3481/`.
+- Menyediakan aset siap pakai untuk portofolio di folder `assets/` (SVG + PNG 512×512 & lockup light/dark 821×344).
+
+---
+
 ## v0.31.1 — Redesign tampilan Batas Workbench (Overview dashboard, grafik live 24 jam, slide-over drawer)
 
 - Tampilan `http://127.0.0.1:3481/` dirombak total meninggalkan sidebar gelap + indigo generik ke top-bar obsidian bersih dengan tipografi `Plus Jakarta Sans` + `JetBrains Mono`.

@@ -2628,6 +2628,11 @@ describe("web workbench UI", () => {
       expect(html).toContain("Guardrail Overview");
       expect(html).toContain("Hook Simulator");
 
+      const favRes = await fetch(`${base}/favicon.svg`);
+      expect(favRes.status).toBe(200);
+      expect(favRes.headers.get("content-type")).toContain("image/svg+xml");
+      expect(await favRes.text()).toContain("batas-spark");
+
       const ov = (await (await fetch(`${base}/api/overview`)).json()) as {
         totals: { entries: number; memories: number; repos: number };
         limits: { inject: { maxMemories: number; maxMoreMemories: number } };
