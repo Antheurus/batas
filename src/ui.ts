@@ -371,11 +371,46 @@ export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Res
     const muted = mutedIds();
     const feedback = readFeedback();
     const repos = discoverRepos();
-    const rows24h = readHookLog(Date.now() - 24 * 3600 * 1000);
+    const now = Date.now();
+    const rows24h = readHookLog(now - 24 * 3600 * 1000);
     const firedRows = rows24h.filter((r) => r.fired.length > 0);
     const errorRows = rows24h.filter((r) => !!r.error);
     const msList = rows24h.map((r) => r.ms);
     const byteList = firedRows.map((r) => r.bytes ?? 0);
+    const allMemories = store.entries("memory");
+    const boundMemoriesTotal = allMemories.filter((m) => (m.repos?.length ?? 0) > 0).length;
+
+    const hourMs = 3600 * 1000;
+    const endHour = Math.floor(now / hourMs) * hourMs;
+    const startHour = endHour - 23 * hourMs;
+    const buckets = Array.from({ length: 24 }, (_, idx) => {
+      const ts = startHour + idx * hourMs;
+      const d = new Date(ts);
+      const label = `${String(d.getHours()).padStart(2, "0")}:00`;
+      return { ts, label, calls: 0, fired: 0, bytesSum: 0, bytesCount: 0, ms: [] as number[] };
+    });
+    for (const r of rows24h) {
+      const t = Date.parse(r.ts);
+      const idx = Math.floor((t - startHour) / hourMs);
+      if (idx < 0 || idx >= 24) continue;
+      const b = buckets[idx]!;
+      b.calls++;
+      b.ms.push(r.ms);
+      if (r.fired.length > 0) {
+        b.fired++;
+        b.bytesSum += r.bytes ?? 0;
+        b.bytesCount++;
+      }
+    }
+    const hourly24h = buckets.map((b) => ({
+      ts: b.ts,
+      label: b.label,
+      calls: b.calls,
+      fired: b.fired,
+      avgBytes: b.bytesCount ? Math.round(b.bytesSum / b.bytesCount) : 0,
+      p95Ms: Math.round(percentile(b.ms, 0.95)),
+    }));
+
     const batasd = await ask<{ ok: boolean; entries?: number; synced_at?: number; syncing?: boolean; pid?: number }>({ op: "status" }, 800);
     return json({
       batasd: batasd ?? { ok: false },
@@ -383,7 +418,8 @@ export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Res
       stats: store.stats(),
       totals: {
         entries: store.entries().length,
-        memories: store.entries("memory").length,
+        memories: allMemories.length,
+        boundMemories: boundMemoriesTotal,
         repos: repos.length,
         muted: Object.keys(muted).length,
         feedback: feedback.length,
@@ -397,6 +433,7 @@ export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Res
         avgFiredBytes: byteList.length ? Math.round(byteList.reduce((a, b) => a + b, 0) / byteList.length) : 0,
         maxFiredBytes: byteList.length ? Math.max(...byteList) : 0,
       },
+      hourly24h,
       limits: {
         inject: config.inject,
         semantic: config.semantic,

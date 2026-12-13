@@ -1,5 +1,13 @@
 # batas Changelog
 
+## v0.31.1 — Redesign tampilan Batas Workbench (Overview dashboard, grafik live 24 jam, slide-over drawer)
+
+- Tampilan `http://127.0.0.1:3481/` dirombak total meninggalkan sidebar gelap + indigo generik ke top-bar obsidian bersih dengan tipografi `Plus Jakarta Sans` + `JetBrains Mono`.
+- Halaman utama baru **Guardrail Overview** menampilkan 3 kartu KPI asimetris, grafik aktivitas hook 24 jam interaktif dari `hook.log.jsonl`, half-circle gauge budget konteks, vertical-tick barcode komposisi corpus, dan tabel isolasi seluruh repo lengkap dengan bar isolasi.
+- Detail repo dan inspektor memori kini terbuka lewat **slide-over drawer** di sisi kanan (termasuk editor chip interaktif untuk tag `repos:`) tanpa kehilangan posisi tabel.
+
+---
+
 ## v0.31.0 — Webapp Batas Workbench di http://127.0.0.1:3481/
 
 - Kini tersedia webapp lokal `batas workbench` di `http://127.0.0.1:3481/` (berjalan di server HTTP yang sama dengan `/mcp`, bisa dibuka lewat `just ui` di repo `batas`).

@@ -2624,17 +2624,20 @@ describe("web workbench UI", () => {
       expect(htmlRes.status).toBe(200);
       expect(htmlRes.headers.get("content-type")).toContain("text/html");
       const html = await htmlRes.text();
-      expect(html).toContain("batas workbench");
+      expect(html).toContain("Guardrail Workbench");
+      expect(html).toContain("Guardrail Overview");
       expect(html).toContain("Hook Simulator");
 
       const ov = (await (await fetch(`${base}/api/overview`)).json()) as {
         totals: { entries: number; memories: number; repos: number };
         limits: { inject: { maxMemories: number; maxMoreMemories: number } };
+        hourly24h: { label: string; calls: number; fired: number }[];
       };
       expect(ov.totals.entries).toBeGreaterThan(0);
       expect(ov.totals.memories).toBeGreaterThan(0);
       expect(ov.limits.inject.maxMemories).toBe(2);
       expect(ov.limits.inject.maxMoreMemories).toBe(5);
+      expect(ov.hourly24h.length).toBe(24);
 
       const proj = (await (await fetch(`${base}/api/projects`)).json()) as { projects: { name: string }[] };
       expect(proj.projects.some((p) => p.name === "demo-app")).toBe(true);
