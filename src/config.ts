@@ -81,7 +81,6 @@ export const config = {
     memoryGap: Number(process.env.BATAS_SEMANTIC_MEMORY_GAP ?? 0.045),
     writeHook: false,
     writeGap: 0.07,
-    fullCos: 0.6,
   },
   // The shared MCP server binds loopback only. Claude Code sends no DELETE on a hard kill, so idleMs is the only session
   // cleanup; rootsMs bounds the wait for a client's GET stream plus its roots/list answer before a session goes projectless.

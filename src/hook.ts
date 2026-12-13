@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { config } from "./config.ts";
 import { allMemorySources, convertedFamily, listMd, memoryTriggers, parseMemory, parseSections, projectSlug, type Entry, type Kind } from "./corpus.ts";
 import { mutedIds, recordAck, reportWrong } from "./feedback.ts";
@@ -404,7 +404,7 @@ export function mainRepoRoot(cwd: string | undefined): string | undefined {
     if (statSync(dotgit).isFile()) {
       const gitdir = readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
       const main = gitdir?.match(/^(.*)\/\.git\/worktrees\/[^/]+$/)?.[1];
-      if (main) return main;
+      if (main) return resolvePath(root, main);
     }
   } catch {}
   return root;
@@ -419,12 +419,13 @@ export function sessionScopes(cwd: string | undefined): Set<string> {
   const scopes = new Set<string>();
   const addPath = (p: string | undefined) => {
     if (!p) return;
-    scopes.add(projectSlug(p));
-    if (p.startsWith("/private/var/") || p.startsWith("/private/tmp/")) {
-      scopes.add(projectSlug(p.slice("/private".length)));
+    const norm = p.replace(/\/+$/, "") || "/";
+    scopes.add(projectSlug(norm));
+    if (norm.startsWith("/private/var/") || norm.startsWith("/private/tmp/")) {
+      scopes.add(projectSlug(norm.slice("/private".length)));
     }
     try {
-      const real = realpathSync(p);
+      const real = realpathSync(norm);
       scopes.add(projectSlug(real));
       if (real.startsWith("/private/var/") || real.startsWith("/private/tmp/")) {
         scopes.add(projectSlug(real.slice("/private".length)));
@@ -1398,7 +1399,14 @@ async function settleSemantic(
   ) {
     const rel = input.cwd && file.startsWith(input.cwd) ? file.slice(input.cwd.length + 1) : file;
     const key = `${session}:w:${Date.now()}`;
-    void semanticSearch(`${rel}\n${content.slice(0, 1500)}`, { kinds: SEMANTIC_KINDS, scope: repoName(input.cwd), limit: 12, stash: key, timeoutMs: 30 });
+    void semanticSearch(`${rel}\n${content.slice(0, 1500)}`, {
+      kinds: SEMANTIC_KINDS,
+      scope: repoName(input.cwd),
+      memoryScopes: [...sessionScopes(input.cwd)],
+      limit: 12,
+      stash: key,
+      timeoutMs: 30,
+    });
     state.pending.push({ key, kind: "write", at: Date.now(), file: rel });
     dirty = true;
   }
