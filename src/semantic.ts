@@ -15,6 +15,10 @@ const SPAWNED = join(config.stateDir, "batasd.spawned");
 const SCRIPT = join(import.meta.dir, "..", "batasd", "batasd.py");
 
 export function ask<T = Record<string, unknown>>(req: object, timeoutMs: number): Promise<T | undefined> {
+  if (!existsSync(SOCK)) {
+    start();
+    return Promise.resolve(undefined);
+  }
   return new Promise((done) => {
     let buf = "";
     let settled = false;

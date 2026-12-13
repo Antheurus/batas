@@ -448,7 +448,7 @@ export function memoryInScope(
   return false;
 }
 
-function displayTitle(title: string): string {
+export function displayTitle(title: string): string {
   return title.split(" · triggers: ")[0] ?? title;
 }
 
@@ -1537,7 +1537,7 @@ export function captureCorrection(input: HookInput, result: { output: object; fi
 // no-live decision that a full session quoted). The brief goes through the same matching as a user prompt, under a
 // session id of its own (the subagent sees none of what the parent was given), and what matches is appended to the
 // brief itself — a subagent cannot ask back, so listed memories travel as full text too.
-async function briefSubagent(input: HookInput, store: Store, semantic: SemanticHit[] | undefined): Promise<{ output: object; fired: string[] }> {
+export async function briefSubagent(input: HookInput, store: Store, semantic: SemanticHit[] | undefined): Promise<{ output: object; fired: string[] }> {
   const brief = input.tool_input?.prompt ?? "";
   const as = { session_id: `${input.session_id ?? "nosession"}:agent:${Date.now()}`, cwd: input.cwd, hook_event_name: "UserPromptSubmit", prompt: brief };
   const r = evaluate(as, store, Triggers.load(), semantic);

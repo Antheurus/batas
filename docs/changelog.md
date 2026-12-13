@@ -1,5 +1,15 @@
 # batas Changelog
 
+## v0.31.0 — Webapp Batas Workbench di http://127.0.0.1:3481/
+
+- Kini tersedia webapp lokal `batas workbench` di `http://127.0.0.1:3481/` (berjalan di server HTTP yang sama dengan `/mcp`, bisa dibuka lewat `just ui` di repo `batas`).
+- **Simulator**: uji langsung prompt, subagent brief, perintah Bash, edit file, atau balasan Stop untuk repo/worktree mana pun (tersedia 7 preset siap klik), lengkap dengan ringkasan isolasi (`own`, `bound`, `foreign walled off`), meter byte konteks, output Antigravity/Claude JSON, serta perbandingan vektor `batasd` strict hook vs cross-project recall.
+- **Projects & Scope**: lihat seluruh repo (Brighty & Personal), daftar memori milik sendiri vs terikat `repos:` vs memori asing yang diblokir, plus tombol unbind langsung.
+- **Memories & Rules Explorer**: cari lokal atau semantic (`batasd`), buka isi lengkap, edit tag `repos:` langsung ke file markdown (otomatis sync `batasd`), dan mute/unmute permanen.
+- **Live Activity Log & Mutes/Health**: pantau `hook.log.jsonl` real-time (dengan auto-refresh 5 detik yang bisa dijeda), cek status `dev.batas.mcp` dan `batasd`, lihat batas injeksi aktif, dan kelola mute permanen.
+
+---
+
 ## v0.30.0 — Isolasi memori ketat per-project di hook, bebas sampah lintas-project
 
 - Hook `batas` (prompt, semantic, `Stop`, dan subagent) sekarang hanya menyuntik memori milik **project aktif** (termasuk subfolder dan git worktree-nya) serta memori dari project lain yang memang eksplisit men-tag `repos:` ke repo aktif. Memori dari project acak (`mendadak-pos`, `otofiliate`, `video-maker`, dll.) tidak lagi bocor ke repo lain seperti TurboEA / Brighty atau `cc-toriq`.

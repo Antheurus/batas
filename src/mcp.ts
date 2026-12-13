@@ -23,6 +23,7 @@ import { mutedIds, readAcks, readFeedback, reportWrong, setMuted } from "./feedb
 import { repoName } from "./hook.ts";
 import { readHookLog } from "./log.ts";
 import { Triggers } from "./triggers.ts";
+import { handleUiRequest } from "./ui.ts";
 import { logChangelog, logProgress, ORIGINS, recordMemory } from "./write.ts";
 
 const KINDS = ["rule", "rule-section", "reference", "memory", "project-rule", "progress", "changelog", "context"] as const;
@@ -573,7 +574,9 @@ export function serveHttp(port: number, host: string, restartOn?: string) {
     hostname: host,
     idleTimeout: 0,
     async fetch(req) {
-      if (new URL(req.url).pathname !== "/mcp") return new Response("not found", { status: 404 });
+      if (new URL(req.url).pathname !== "/mcp") {
+        return handleUiRequest(req, { activeSessions: () => sessions.size });
+      }
       try {
         const sid = req.headers.get("mcp-session-id");
         if (sid) {
@@ -599,7 +602,7 @@ export function serveHttp(port: number, host: string, restartOn?: string) {
     void http.stop(true);
     throw new Error(`listening on ${http.hostname}, not ${config.http.host}; stopped`);
   }
-  console.error(`batas mcp: listening on http://${http.hostname}:${http.port}/mcp`);
+  console.error(`batas mcp: listening on http://${http.hostname}:${http.port}/mcp (ui: http://${http.hostname}:${http.port}/)`);
   if (restartOn) {
     const stamp = sourceStamp(restartOn);
     setInterval(() => {

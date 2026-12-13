@@ -32,6 +32,7 @@ git, and readable by a human. batas indexes them and puts them in front of the a
 | `PreToolUse` hook, always-on family rule | a family trigger fires (`gotcha:`, `lessons:`, `cs:`, ...) | injects the item's verbatim full text from `~/.claude/references/{gotcha,lessons}-full.md` or `~/.claude/references/rules-full/<file>`, not the condensed line already in context |
 | `Stop` hook | the final reply matches a known mistake pattern | blocks once with the rule, and honours `stop_hook_active` |
 | MCP `batas` | when the agent calls it | `check`, `recall`, `get`, `record`, `log_progress`, `log_changelog`, `status`; `check` and `recall` carry `_meta["anthropic/alwaysLoad"]`, so Claude Code keeps them out of tool search and the first call needs no `ToolSearch`; `recall` also names the `[[linked]]` memories of its top memory hits, both directions |
+| Web Workbench UI (`just ui`) | `http://127.0.0.1:3481/` on the same shared HTTP server as `/mcp` | live interactive Hook Simulator (prompt, subagent, Bash, file, Stop + side-by-side `batasd` strict vs recall vectors), Projects & Scope matrix (with inline `repos:` unbind), Memories & Rules explorer (local + semantic search, inline `repos:` editor), Live Activity Log (`hook.log.jsonl`), and Mutes / System Health |
 | Skill `batas` | on its trigger phrases | tells the agent which tool fits which situation |
 
 The hooks are the reliable path, because they fire without the agent having to remember anything. The MCP tools

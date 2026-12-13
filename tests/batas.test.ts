@@ -2614,3 +2614,116 @@ describe("memory neighbours", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("web workbench UI", () => {
+  test("serves HTML workbench, overview, projects, explorer, simulator (without session litter), mute lifecycle, and repos editing on serveHttp", async () => {
+    const http = serveHttp(0, "127.0.0.1");
+    const base = `http://127.0.0.1:${http.port}`;
+    try {
+      const htmlRes = await fetch(`${base}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-type")).toContain("text/html");
+      const html = await htmlRes.text();
+      expect(html).toContain("batas workbench");
+      expect(html).toContain("Hook Simulator");
+
+      const ov = (await (await fetch(`${base}/api/overview`)).json()) as {
+        totals: { entries: number; memories: number; repos: number };
+        limits: { inject: { maxMemories: number; maxMoreMemories: number } };
+      };
+      expect(ov.totals.entries).toBeGreaterThan(0);
+      expect(ov.totals.memories).toBeGreaterThan(0);
+      expect(ov.limits.inject.maxMemories).toBe(2);
+      expect(ov.limits.inject.maxMoreMemories).toBe(5);
+
+      const proj = (await (await fetch(`${base}/api/projects`)).json()) as { projects: { name: string }[] };
+      expect(proj.projects.some((p) => p.name === "demo-app")).toBe(true);
+      const projDetail = (await (await fetch(`${base}/api/projects/demo-app`)).json()) as { name: string; projectRules: unknown[] };
+      expect(projDetail.name).toBe("demo-app");
+      expect(projDetail.projectRules.length).toBeGreaterThan(0);
+
+      const entries = (await (await fetch(`${base}/api/entries?kind=memory&q=land-without-asking`)).json()) as { items: { id: string }[] };
+      expect(entries.items.some((e) => e.id === "memory:-tmp-demo/land-without-asking")).toBe(true);
+      const entryRes = (await (await fetch(`${base}/api/entry?id=${encodeURIComponent("memory:-tmp-demo/land-without-asking")}`)).json()) as {
+        id: string;
+        body: string;
+        triggers: string[];
+      };
+      expect(entryRes.body).toContain("Never wait for a go-signal");
+      expect(entryRes.triggers).toContain("commit");
+
+      const beforeSessions = existsSync(config.sessionsDir) ? readdirSync(config.sessionsDir).length : 0;
+      const simOwn = (await (
+        await fetch(`${base}/api/simulate`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cwd: "/tmp/demo", event: "prompt", prompt: "commit terus push ya", useSemantic: false }),
+        })
+      ).json()) as { fired: { id: string; relation: string }[]; injectedText: string; antigravityOutput: { injectSteps?: unknown[] } };
+      expect(simOwn.fired.some((f) => f.id === "memory:-tmp-demo/land-without-asking" && f.relation === "own")).toBe(true);
+      expect(simOwn.injectedText).not.toContain(" · triggers:");
+      expect(simOwn.antigravityOutput.injectSteps?.length).toBe(1);
+
+      const simUnrel = (await (
+        await fetch(`${base}/api/simulate`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cwd: "/tmp/unrelated-app", event: "prompt", prompt: "commit terus push ya", useSemantic: false }),
+        })
+      ).json()) as { fired: unknown[]; injectedText: string; scopeInfo: { excludedCount: number } };
+      expect(simUnrel.fired).toEqual([]);
+      expect(simUnrel.injectedText).toBe("");
+      expect(simUnrel.scopeInfo.excludedCount).toBeGreaterThan(0);
+
+      const simBash = (await (
+        await fetch(`${base}/api/simulate`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cwd: "/tmp/demo", event: "bash", command: "git stash push -- a.ts" }),
+        })
+      ).json()) as { fired: { id: string }[] };
+      expect(simBash.fired.some((f) => f.id === "lessons:C18")).toBe(true);
+
+      const afterSessions = existsSync(config.sessionsDir) ? readdirSync(config.sessionsDir).length : 0;
+      expect(afterSessions).toBe(beforeSessions);
+
+      const mutePost = await fetch(`${base}/api/mute`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "cue:repo:ui-test", reason: "ui probe" }),
+      });
+      expect(mutePost.status).toBe(200);
+      expect(mutedIds()["cue:repo:ui-test"]).toBe("ui probe");
+      const muteDel = await fetch(`${base}/api/mute?id=${encodeURIComponent("cue:repo:ui-test")}`, { method: "DELETE" });
+      expect(muteDel.status).toBe(200);
+      expect(mutedIds()["cue:repo:ui-test"]).toBeUndefined();
+
+      const reposPost = (await (
+        await fetch(`${base}/api/memory/repos`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: "memory:-tmp-demo/funnel-no-live", repos: ["funnel-fe", "funnel-fe-v2"] }),
+        })
+      ).json()) as { ok: boolean; repos: string[] };
+      expect(reposPost.ok).toBe(true);
+      expect(reposPost.repos).toEqual(["funnel-fe", "funnel-fe-v2"]);
+      await fetch(`${base}/api/memory/repos`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "memory:-tmp-demo/funnel-no-live", repos: ["funnel-fe"] }),
+      });
+
+      const badSim = await fetch(`${base}/api/simulate`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event: "bogus" }),
+      });
+      expect(badSim.status).toBe(400);
+
+      const logs = (await (await fetch(`${base}/api/logs?hours=24&limit=10`)).json()) as { rows: unknown[]; total: number };
+      expect(Array.isArray(logs.rows)).toBe(true);
+    } finally {
+      void http.stop(true);
+    }
+  });
+});

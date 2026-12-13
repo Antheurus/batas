@@ -48,6 +48,17 @@ mcp-install repo=justfile_directory() port="3481" label="dev.batas.mcp":
     for i in $(seq 1 30); do lsof -nP -iTCP:{{port}} -sTCP:LISTEN >/dev/null 2>&1 && break; sleep 0.5; done
     lsof -nP -iTCP:{{port}} -sTCP:LISTEN || { echo "{{label}} is not listening on {{port}}, see $log"; exit 1; }
 
+# open the live batas workbench webapp (served on the same 127.0.0.1:3481 HTTP server as /mcp)
+ui port="3481":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! lsof -nP -iTCP:{{port}} -sTCP:LISTEN >/dev/null 2>&1; then
+      echo "batas HTTP server is not listening on 127.0.0.1:{{port}} — run 'just mcp-restart' or 'just mcp-install'" >&2
+      exit 1
+    fi
+    echo "http://127.0.0.1:{{port}}/"
+    open "http://127.0.0.1:{{port}}/"
+
 # stop the MCP agent and start it again on the current code
 mcp-restart label="dev.batas.mcp":
     launchctl kickstart -k "gui/$(id -u)/{{label}}"
