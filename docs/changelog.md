@@ -1,5 +1,14 @@
 # batas Changelog
 
+## v0.29.1 — Hook lintas-project cukup memberi satu baris pengingat recall
+
+- Saat memulai sesi di repo yang punya keputusan lintas-project, hook `batas` sekarang hanya menampilkan satu baris pengingat singkat untuk memanggil `recall` bila relevan — tidak lagi langsung memuat daftar judul memori dari project lain di prompt pertama.
+- Subagent juga tidak lagi ikut ketarik isi penuh memori lintas-project yang tidak relevan dengan brief-nya.
+- Empat memori WA/DM/KITAPOS di `mendadak-pos` dan `video-maker` dilepas dari tag `repos: cc-toriq` sehingga tidak muncul di sesi `cc-toriq` kecuali kata pemicunya memang disebut.
+- Tidak perlu tindakan tambahan; berlaku langsung di sesi berikutnya.
+
+---
+
 ## v0.29.0 — Dukungan native hook Antigravity di batas
 
 - Hook `batas` sekarang mendukung Antigravity secara native di `PreInvocation`, `PreToolUse`, `PostToolUse`, dan `Stop` dengan output strict protojson (tidak lagi butuh shim Python tambahan dan tidak gagal-buka karena key yang tidak dikenal).

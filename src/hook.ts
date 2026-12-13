@@ -876,10 +876,9 @@ function relevantMemories(
   return { full, more: [...more, ...elsewhere].slice(0, config.inject.maxMoreMemories) };
 }
 
-// Decisions recorded under another project that govern this repo (a memory's `repos:`), named once per session on its
-// first prompt, title only. Neither trigger words nor meaning reached them on fresh wording: on held-out Funnel requests
-// written by an agent that never saw the triggers, prompt-time delivery was 0/6, while the right memory sat first by
-// meaning under the gate. The repo's own project memories are not listed: Claude Code already loads its MEMORY.md.
+// Decisions recorded under another project that govern this repo (a memory's `repos:`): emit a single recall cue once
+// per session on its first prompt instead of listing memory titles, so unrelated prompts never inherit cross-project
+// memory text and subagent briefs never expand them via r.fired.
 function listForRepo(store: Store, repo: string | undefined, project: string, state: SessionState, silenced: Set<string>): { text: string; ids: string[] } | undefined {
   if (!repo || state.listed.includes(repo)) return undefined;
   state.listed.push(repo);
@@ -894,13 +893,10 @@ function listForRepo(store: Store, repo: string | undefined, project: string, st
       return true;
     });
   if (!mems.length) return undefined;
-  // A repo many memories bind still gets a short list; the rest stay one recall away.
-  const shown = mems.slice(0, config.inject.maxRepoList);
-  const lines = shown.map((m) => `- ${m.id} — ${m.title.split(" · triggers: ")[0]}`);
-  if (mems.length > shown.length) lines.push(`- and ${mems.length - shown.length} more: mcp__batas__recall({query: "${repo}", kinds: ["memory"]})`);
+  const noun = mems.length === 1 ? "decision" : "decisions";
   return {
-    text: [`batas: decisions recorded for ${repo} in other projects — open one with mcp__batas__get <id> when the work touches it:`, ...lines].join("\n"),
-    ids: shown.map((m) => m.id),
+    text: `batas: ${mems.length} ${noun} recorded for ${repo} in other projects — call mcp__batas__recall({query: "${repo}", kinds: ["memory"]}) if relevant.`,
+    ids: [`cue:repo:${repo}`],
   };
 }
 

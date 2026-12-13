@@ -97,7 +97,7 @@ export const config = {
     cue: Number(process.env.BATAS_HOLDOUT_CUE ?? 0.2),
     alwaysLoad: Number(process.env.BATAS_HOLDOUT_ALWAYSLOAD ?? 0.2),
   },
-  inject: { maxItems: 3, maxChars: 9000, maxPromptHints: 5, maxMemories: 2, memoryChars: 1500, maxMoreMemories: 8, maxRepoList: 12, sessionBytes: 64000, failureCues: 5 },
+  inject: { maxItems: 3, maxChars: 9000, maxPromptHints: 5, maxMemories: 2, memoryChars: 1500, maxMoreMemories: 8, sessionBytes: 64000, failureCues: 5 },
 };
 
 export type Config = typeof config;

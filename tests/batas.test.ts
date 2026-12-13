@@ -534,7 +534,7 @@ describe("hook", () => {
     rmSync(repo, { recursive: true, force: true });
   });
 
-  test("a repo's decisions recorded in another project are named once on the session's first prompt, title only", () => {
+  test("a repo's decisions recorded in another project emit a one-line recall cue once on the session's first prompt without listing memory titles", async () => {
     const dir = mkdtempSync(join(tmpdir(), "batas-rl-"));
     const repo = join(dir, "funnel-fe");
     Bun.spawnSync(["git", "init", "-q", repo]);
@@ -544,12 +544,21 @@ describe("hook", () => {
       evaluate({ session_id, cwd, hook_event_name: "UserPromptSubmit", prompt: "tambahin tab baru di halaman marketing" }, s, new Triggers({}));
     const first = ask("rl1", repo);
     const ctx = (first.output as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput?.additionalContext ?? "";
-    expect(ctx).toContain("- memory:-tmp-demo/funnel-no-live — [project] funnel-no-live");
+    expect(ctx).toBe('batas: 1 decision recorded for funnel-fe in other projects — call mcp__batas__recall({query: "funnel-fe", kinds: ["memory"]}) if relevant.\n');
+    expect(ctx).not.toContain("memory:-tmp-demo/funnel-no-live");
     expect(ctx).not.toContain("No SSE or polling");
-    expect(ask("rl1", repo).fired).not.toContain("memory:-tmp-demo/funnel-no-live");
+    expect(first.fired).toEqual(["cue:repo:funnel-fe"]);
+    expect(ask("rl1", repo).fired).toEqual([]);
+    const p = Bun.spawn(["bun", join(import.meta.dir, "..", "src", "hook.ts")], { stdin: "pipe", stdout: "pipe", env: process.env });
+    p.stdin.write(JSON.stringify({ session_id: `rl-sub-${Math.random()}`, cwd: repo, hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { description: "x", prompt: "tambahin tab baru di halaman marketing", subagent_type: "general-purpose" } }));
+    p.stdin.end();
+    const subOut = JSON.parse(await new Response(p.stdout).text()) as { hookSpecificOutput?: { updatedInput?: { prompt?: string } } };
+    const subBrief = subOut.hookSpecificOutput?.updatedInput?.prompt ?? "";
+    expect(subBrief).toContain('batas: 1 decision recorded for funnel-fe in other projects — call mcp__batas__recall({query: "funnel-fe", kinds: ["memory"]}) if relevant.');
+    expect(subBrief).not.toContain("No SSE or polling");
     const other = join(dir, "other-app");
     Bun.spawnSync(["git", "init", "-q", other]);
-    expect(ask("rl2", other).fired).not.toContain("memory:-tmp-demo/funnel-no-live");
+    expect(ask("rl2", other).fired).toEqual([]);
     rmSync(dir, { recursive: true, force: true });
   });
 

@@ -72,9 +72,10 @@ ToolSearch({query: "select:mcp__batas__check,mcp__batas__recall,mcp__batas__get,
   pair it with its subject instead (`deploy lms`). After adding triggers, run `just trigger-audit` in the batas repo.
 - **A memory that binds another repo carries `repos`** — repo directory names (`repos: ["module-cco-command-center-service-fe-v2"]`,
   or the frontmatter line `repos: "a, b"`). The first prompt of every session in those repos, worktrees and subagent
-  briefs included, lists its title and id once. Use it for standing decisions recorded under one project that govern
-  a sibling (a backend's product name, no-live, chart rules for its frontend); a repo's own memories need none,
-  since Claude Code loads that project's `MEMORY.md`.
+  briefs included, emits a one-line recall cue naming how many cross-project decisions exist for that repo without
+  dumping their titles. Use it for standing decisions recorded under one project that govern a sibling (a backend's
+  product name, no-live, chart rules for its frontend); a repo's own memories need none, since Claude Code loads that
+  project's `MEMORY.md`.
 - **A memory whose mistake shows only in code** gets a `code` pattern in `triggers.toml` under its `memory:` id,
   scoped with `repo = ['<repo>']` — it fires on Write/Edit and on files a Bash command wrote.
 - **Rules are never written by batas.** A global rule reaches every repo on the machine, so it goes through
@@ -93,8 +94,8 @@ the phrase counts only in the user's own words, not inside a quoted note** — n
 lessons}-full.md`), not the condensed line already in context — that is where the recipe and the incident live. On a
 prompt, `batas: project memories that may bear on this request` carries up to two memories whose triggers the prompt
 said or that stand out by meaning; use one only if it actually applies, and open a listed id with `get` when it bears
-on the work. `batas: decisions recorded for <repo> in other projects` (first prompt only) names the memories whose
-`repos` include this repo — open the ones the task touches before building. When the Stop hook blocks with `batas: your last reply matches a known mistake pattern`, either correct
+on the work. `batas: <N> decision(s) recorded for <repo> in other projects` (first prompt only) cues you to call `recall`
+when the task touches cross-project decisions for that repo. When the Stop hook blocks with `batas: your last reply matches a known mistake pattern`, either correct
 the reply or the work, or state in one line why the reply complies — it blocks once per stop, never twice.
 
 ## Adding a trigger
