@@ -281,7 +281,7 @@ export function createServer(ctx: SessionContext): McpServer {
           .optional()
           .describe(
             "Repo names (directory basenames) this memory governs although it is recorded under another project, e.g. a backend " +
-              "decision that binds its frontend repo. Every session in those repos is told its title on the first prompt.",
+              "decision that binds its frontend repo. Every session in those repos gets a one-line recall cue on its first prompt.",
           ),
         body: z.string().describe("The fact/rule. For feedback/project follow with **Why:** and **How to apply:** lines"),
         project_dir: z.string().optional().describe(PROJECT_DIR),

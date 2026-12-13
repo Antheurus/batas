@@ -337,7 +337,7 @@ type SessionState = {
   spent: number;
   // semantic searches left with batasd for a later hook call to pick up: the prompt's, and each new file's
   pending: Pending[];
-  // repos whose memory list (listForRepo) this session has already been given
+  // repos whose cross-project recall cue (listForRepo) this session has already been given
   listed: string[];
   // a correction the user made in this turn's prompt, held until Stop has checked it once (captureCorrection)
   correction?: { at: number; strong: boolean };
@@ -880,7 +880,8 @@ function relevantMemories(
 // per session on its first prompt instead of listing memory titles, so unrelated prompts never inherit cross-project
 // memory text and subagent briefs never expand them via r.fired.
 function listForRepo(store: Store, repo: string | undefined, project: string, state: SessionState, silenced: Set<string>): { text: string; ids: string[] } | undefined {
-  if (!repo || state.listed.includes(repo)) return undefined;
+  const cueId = repo ? `cue:repo:${repo}` : "";
+  if (!repo || state.listed.includes(repo) || silenced.has(cueId)) return undefined;
   state.listed.push(repo);
   const seen = new Set<string>();
   const mems = store
@@ -896,7 +897,7 @@ function listForRepo(store: Store, repo: string | undefined, project: string, st
   const noun = mems.length === 1 ? "decision" : "decisions";
   return {
     text: `batas: ${mems.length} ${noun} recorded for ${repo} in other projects — call mcp__batas__recall({query: "${repo}", kinds: ["memory"]}) if relevant.`,
-    ids: [`cue:repo:${repo}`],
+    ids: [cueId],
   };
 }
 

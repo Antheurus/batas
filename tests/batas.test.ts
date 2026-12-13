@@ -559,6 +559,12 @@ describe("hook", () => {
     const other = join(dir, "other-app");
     Bun.spawnSync(["git", "init", "-q", other]);
     expect(ask("rl2", other).fired).toEqual([]);
+    setMuted("cue:repo:funnel-fe", "test mute");
+    try {
+      expect(ask("rl3", repo).fired).toEqual([]);
+    } finally {
+      setMuted("cue:repo:funnel-fe", null);
+    }
     rmSync(dir, { recursive: true, force: true });
   });
 
