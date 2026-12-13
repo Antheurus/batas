@@ -26,7 +26,7 @@ if (import.meta.main && process.argv.includes("--stamp")) {
       console.error(`batas: failed to parse ${src.file}: ${String(err)}`);
     }
     for (const e of entries) {
-      out.push(JSON.stringify({ id: e.id, kind: e.kind, scope: e.scope, title: e.title, source: e.source, hash: entryHash(e), text: e.body }));
+      out.push(JSON.stringify({ id: e.id, kind: e.kind, scope: e.scope, repos: e.repos ?? [], title: e.title, source: e.source, hash: entryHash(e), text: e.body }));
     }
   }
   await Bun.write(Bun.stdout, `${out.join("\n")}\n`);

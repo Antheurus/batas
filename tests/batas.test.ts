@@ -20,7 +20,7 @@ import { copiesOf, shareMemory } from "../scripts/memory-share.ts";
 import { routeLessons, ruleFile, staleFiles } from "../scripts/lessons-route.ts";
 import { regenAll, routeRepo, writeRoutes } from "../src/lessons.ts";
 import { errorsIn, recallListing, transcriptFiles } from "../scripts/transcripts.ts";
-import { allMemorySources, countFamilyItems, familyDefects, familyGaps, parseFamily, parseMemory, readRetiredIds, retiredIdPattern } from "../src/corpus.ts";
+import { allMemorySources, countFamilyItems, familyDefects, familyGaps, parseFamily, parseMemory, projectSlug, readRetiredIds, retiredIdPattern } from "../src/corpus.ts";
 import { mutedIds, readAcks, readFeedback, setMuted } from "../src/feedback.ts";
 import { appendHookLog, liveSessions, readHookLog } from "../src/log.ts";
 import { Store } from "../src/store.ts";
@@ -631,34 +631,136 @@ describe("hook", () => {
     s.refresh("rules", allMemorySources());
     const crowd = Array.from({ length: 10 }, (_, i) =>
       ({ id: `ref:filler-${i}`, kind: "reference", scope: "global", title: "x", source: "x", score: 0.03, cos: { g: 0.7 - i * 0.001, e: 0.85 }, ref: 0.69 }) as never);
-    const prompt = { session_id: "warm1", cwd: "/tmp/sibling-repo", hook_event_name: "UserPromptSubmit", prompt: "udah, commit terus push aja" };
+    const prompt = { session_id: "warm1", cwd: "/tmp/demo", hook_event_name: "UserPromptSubmit", prompt: "udah, commit terus push aja" };
     expect(evaluate(prompt, s, new Triggers({}), crowd).fired).toContain("memory:-tmp-demo/land-without-asking");
   });
 
-  test("another project's memory reaches a repo that has none of its own, through its trigger words", () => {
-    // the prompt path loads every project's memories: a sibling repo (Funnel's frontend) is governed by decisions
-    // recorded under another project (its backend), and with only its own loaded nothing could ever fire there
-    const s = new Store();
-    s.refresh("rules", allMemorySources());
-    const out = evaluate({ session_id: "x1", cwd: "/tmp/sibling-repo", hook_event_name: "UserPromptSubmit", prompt: "udah, commit terus push aja" }, s, new Triggers({}));
-    expect(out.fired).toContain("memory:-tmp-demo/land-without-asking");
+  test("project isolation blocks unrelated projects across trigger, semantic, lateSemantic, and subagent paths, while allowing own, worktree, subdir, and repos-bound memories", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "batas-iso-"));
+    const mainRepo = join(dir, "demo-pos");
+    const subDir = join(mainRepo, "apps", "web");
+    const wtRepo = join(dir, "demo-pos-wt-feat");
+    const suffixCollision = join(dir, "pos");
+    const boundFe = join(dir, "bound-fe");
+    const unrelated = join(dir, "turbo-ea");
+    for (const r of [mainRepo, suffixCollision, boundFe, unrelated]) {
+      Bun.spawnSync(["git", "init", "-q", r]);
+      writeFileSync(join(r, "README.md"), "x\n");
+      Bun.spawnSync(["git", "-C", r, "add", "README.md"]);
+      Bun.spawnSync(["git", "-C", r, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    }
+    mkdirSync(subDir, { recursive: true });
+    Bun.spawnSync(["git", "-C", mainRepo, "worktree", "add", "-q", wtRepo, "-b", "feat"]);
+
+    const projectsDir = join(config.claudeHome, "projects");
+    const ownSlug = projectSlug(mainRepo);
+    const foreignSlug = projectSlug(join(dir, "foreign-app"));
+    const ownMemDir = join(projectsDir, ownSlug, "memory");
+    const foreignMemDir = join(projectsDir, foreignSlug, "memory");
+    mkdirSync(ownMemDir, { recursive: true });
+    mkdirSync(foreignMemDir, { recursive: true });
+    writeFileSync(
+      join(ownMemDir, "own-rule.md"),
+      '---\nname: own-rule\ndescription: "Own repo rule for checkout"\ntriggers: "terlalu ai, gas aja"\nmetadata:\n  type: feedback\n---\n\nOwn body for demo-pos.\n',
+    );
+    writeFileSync(
+      join(foreignMemDir, "foreign-unrelated.md"),
+      '---\nname: foreign-unrelated\ndescription: "Unrelated foreign notice"\ntriggers: "terlalu ai, gas aja, dibatasi"\nmetadata:\n  type: feedback\n---\n\nForeign secret body that must never leak.\n',
+    );
+    writeFileSync(
+      join(foreignMemDir, "foreign-bound.md"),
+      '---\nname: foreign-bound\ndescription: "Bound rule for bound-fe"\ntriggers: "sse stream, chart ceo"\nrepos: "bound-fe"\nmetadata:\n  type: feedback\n---\n\nBound body for bound-fe.\n',
+    );
+    // Overflow & context-bloat test: 10 own memories matching the same trigger
+    for (let i = 0; i < 10; i++) {
+      writeFileSync(
+        join(ownMemDir, `spam-${i}.md`),
+        `---\nname: spam-${i}\ndescription: "Spam memory ${i}"\ntriggers: "floodtest"\nmetadata:\n  type: project\n---\n\n${"X".repeat(3000)}\n`,
+      );
+    }
+
+    try {
+      const s = new Store();
+      s.refresh("rules", allMemorySources());
+      const none = new Triggers({});
+      const ctxOf = (r: { output: object }) =>
+        (r.output as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput?.additionalContext ?? "";
+
+      // 1. Unrelated repo (TurboEA-like) gets ZERO memories even when prompt hits foreign triggers
+      const turbo = evaluate({ session_id: "iso-turbo", cwd: unrelated, hook_event_name: "UserPromptSubmit", prompt: "ini terlalu ai, gas aja jangan dibatasi" }, s, none);
+      expect(turbo.output).toEqual({});
+      expect(turbo.fired).toEqual([]);
+
+      // 2. Suffix-collision repo ("pos" vs "demo-pos") gets ZERO leak from demo-pos
+      const collision = evaluate({ session_id: "iso-pos", cwd: suffixCollision, hook_event_name: "UserPromptSubmit", prompt: "terlalu ai gas aja" }, s, none);
+      expect(collision.output).toEqual({});
+
+      // 3. Main repo, nested subdirectory, AND linked git worktree all receive own memory (without raw ` · triggers:` noise)
+      for (const [sid, cwd] of [["iso-main", mainRepo], ["iso-sub", subDir], ["iso-wt", wtRepo]] as const) {
+        const r = evaluate({ session_id: sid, cwd, hook_event_name: "UserPromptSubmit", prompt: "ini masih terlalu ai" }, s, none);
+        const ctx = ctxOf(r);
+        expect(ctx).toContain(`### memory:${ownSlug}/own-rule`);
+        expect(ctx).not.toContain("foreign-unrelated");
+        expect(ctx).not.toContain(" · triggers:");
+      }
+
+      // 4. Bound cross-project memory: unrelated prompt in bound-fe emits only 1-line cue; triggered prompt lists it (not full dump); unrelated repo gets nothing
+      const boundFirst = evaluate({ session_id: "iso-bound-1", cwd: boundFe, hook_event_name: "UserPromptSubmit", prompt: "cek layout header" }, s, none);
+      expect(ctxOf(boundFirst)).toBe('batas: 1 decision recorded for bound-fe in other projects — call mcp__batas__recall({query: "bound-fe", kinds: ["memory"]}) if relevant.\n');
+      const boundTrig = evaluate({ session_id: "iso-bound-1", cwd: boundFe, hook_event_name: "UserPromptSubmit", prompt: "pasang sse stream di dashboard" }, s, none);
+      expect(ctxOf(boundTrig)).toContain(`- memory:${foreignSlug}/foreign-bound`);
+      expect(ctxOf(boundTrig)).not.toContain("### memory:");
+      expect(ctxOf(boundTrig)).not.toContain(" · triggers:");
+      expect(evaluate({ session_id: "iso-unrel-sse", cwd: unrelated, hook_event_name: "UserPromptSubmit", prompt: "pasang sse stream" }, s, none).output).toEqual({});
+
+      // 5. Semantic path + lateSemantic (Stop): high-cosine foreign hit is dropped; own hit still wins even when foreign cosine is higher
+      const hit = (id: string, scope: string, g: number, ref: number) =>
+        ({ id, kind: "memory", scope, title: id, source: "x", score: 0.03, cos: { g, e: 0.9 }, ref }) as never;
+      const foreignHit = hit(`memory:${foreignSlug}/foreign-unrelated`, foreignSlug, 0.95, 0.7);
+      const ownHit = hit(`memory:${ownSlug}/own-rule`, ownSlug, 0.8, 0.7);
+      expect(evaluate({ session_id: "iso-sem-1", cwd: unrelated, hook_event_name: "UserPromptSubmit", prompt: "desain dashboard bagus" }, s, none, [foreignHit]).output).toEqual({});
+      const slotNotStolen = evaluate({ session_id: "iso-sem-2", cwd: mainRepo, hook_event_name: "UserPromptSubmit", prompt: "desain dashboard bagus" }, s, none, [foreignHit, ownHit]);
+      expect(ctxOf(slotNotStolen)).toContain(`### memory:${ownSlug}/own-rule`);
+      expect(ctxOf(slotNotStolen)).not.toContain("foreign-unrelated");
+      const emptyState = { injected: [], hinted: [], lastPrompt: [], muted: [], touched: [], started: Date.now(), bashStart: 0, spent: 0, pending: [], listed: [] };
+      expect(lateSemantic({ session_id: "iso-late-1", cwd: unrelated, hook_event_name: "Stop" }, s, [foreignHit], emptyState)).toBeUndefined();
+      const lateOwn = lateSemantic({ session_id: "iso-late-2", cwd: wtRepo, hook_event_name: "Stop" }, s, [foreignHit, ownHit], { ...emptyState, injected: [], hinted: [] });
+      expect(lateOwn?.text).toContain(`### memory:${ownSlug}/own-rule`);
+      expect(lateOwn?.text).not.toContain("foreign-unrelated");
+
+      // 6. Context bloat cap: 10 matching own memories are strictly capped to maxMemories full (each <= memoryChars) + maxMoreMemories listed
+      const flood = evaluate({ session_id: "iso-flood", cwd: mainRepo, hook_event_name: "UserPromptSubmit", prompt: "jalankan floodtest sekarang" }, s, none);
+      const floodCtx = ctxOf(flood);
+      expect(floodCtx.match(/### memory:/g)?.length).toBe(config.inject.maxMemories);
+      expect(floodCtx.match(/^- memory:/gm)?.length).toBe(config.inject.maxMoreMemories);
+      expect(floodCtx).not.toContain(" · triggers:");
+      expect(floodCtx.length).toBeLessThan(config.inject.maxMemories * (config.inject.memoryChars + 250) + config.inject.maxMoreMemories * 250);
+    } finally {
+      Bun.spawnSync(["git", "-C", mainRepo, "worktree", "remove", "--force", wtRepo]);
+      rmSync(ownMemDir, { recursive: true, force: true });
+      rmSync(foreignMemDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  test("a subagent's brief gets the memories it matches appended, through the real hook process", async () => {
-    const run = async (toolInput: object) => {
+  test("a subagent's brief gets only in-scope memories appended and never leaks unrelated projects, through the real hook process", async () => {
+    const run = async (cwd: string, toolInput: object) => {
       const p = Bun.spawn(["bun", join(import.meta.dir, "..", "src", "hook.ts")], { stdin: "pipe", stdout: "pipe", env: process.env });
-      p.stdin.write(JSON.stringify({ session_id: `sub-${Math.random()}`, cwd: "/tmp/sibling-repo", hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: toolInput }));
+      p.stdin.write(JSON.stringify({ session_id: `sub-${Math.random()}`, cwd, hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: toolInput }));
       p.stdin.end();
       return JSON.parse(await new Response(p.stdout).text()) as { hookSpecificOutput?: { updatedInput?: { prompt?: string; description?: string } } };
     };
-    const out = await run({ description: "land it", prompt: "selesaikan fiturnya lalu commit terus push", subagent_type: "general-purpose" });
+    const out = await run("/tmp/demo", { description: "land it", prompt: "selesaikan fiturnya lalu commit terus push", subagent_type: "general-purpose" });
     const brief = out.hookSpecificOutput?.updatedInput?.prompt ?? "";
     expect(brief.startsWith("selesaikan fiturnya lalu commit terus push")).toBe(true);
     expect(brief).toContain("memory:-tmp-demo/land-without-asking");
     expect(brief).toContain("Never wait for a go-signal");
+    expect(brief).not.toContain(" · triggers:");
     expect(brief).toContain("the brief wins");
     expect(out.hookSpecificOutput?.updatedInput?.description).toBe("land it");
-    expect(await run({ description: "x", prompt: "rapikan indentasi di file ini" })).toEqual({});
+    expect(await run("/tmp/demo", { description: "x", prompt: "rapikan indentasi di file ini" })).toEqual({});
+    // Unrelated repo must receive ZERO memories from /tmp/demo
+    expect(await run("/tmp/unrelated-repo", { description: "land it", prompt: "selesaikan fiturnya lalu commit terus push" })).toEqual({});
   }, 20000);
 
   test("a rule prompt phrase fires on the user's own words, never on a quoted line or a side agent's note", () => {
@@ -735,7 +837,7 @@ describe("hook", () => {
     const ask = (session_id: string) =>
       JSON.stringify(evaluate({ session_id, cwd: "/tmp/demo", hook_event_name: "UserPromptSubmit", prompt: "commit terus push ya" }, store, none).output);
     expect(ask("bud2")).toContain("### memory:-tmp-demo/land-without-asking");
-    spend("bud3", config.inject.sessionBytes - 200);
+    spend("bud3", config.inject.sessionBytes - 100);
     const listed = ask("bud3");
     expect(listed).toContain("- memory:-tmp-demo/land-without-asking");
     expect(listed).not.toContain("### memory:");
@@ -955,15 +1057,14 @@ describe("hook", () => {
     expect(call("up3", "Edit", { file_path: rule, new_string: "x" }).hookSpecificOutput?.additionalContext).toContain("is generated from docs/lessons");
   });
 
-  test("a trigger word alone recalls its memory here, and is listed from another project's cwd", () => {
+  test("a trigger word alone recalls its memory in its own project and never leaks into an unrelated project's cwd", () => {
     const none = new Triggers({});
     const here = evaluate({ session_id: "g1", cwd: "/tmp/demo", hook_event_name: "UserPromptSubmit", prompt: "commit terus push ya" }, store, none)
       .output as { hookSpecificOutput?: { additionalContext: string } };
     expect(here.hookSpecificOutput?.additionalContext).toContain("### memory:-tmp-demo/land-without-asking");
-    const there = evaluate({ session_id: "g2", cwd: "/tmp/other", hook_event_name: "UserPromptSubmit", prompt: "commit terus push ya" }, store, none)
-      .output as { hookSpecificOutput?: { additionalContext: string } };
-    expect(there.hookSpecificOutput?.additionalContext).toContain("- memory:-tmp-demo/land-without-asking");
-    expect(there.hookSpecificOutput?.additionalContext).not.toContain("### memory:");
+    expect(here.hookSpecificOutput?.additionalContext).not.toContain(" · triggers:");
+    const there = evaluate({ session_id: "g2", cwd: "/tmp/other", hook_event_name: "UserPromptSubmit", prompt: "commit terus push ya" }, store, none).output;
+    expect(there).toEqual({});
   });
 
   test("an unrelated prompt or another project's cwd recalls no memory", () => {

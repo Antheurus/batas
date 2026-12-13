@@ -59,10 +59,19 @@ export function start(): void {
 
 export async function semanticSearch(
   query: string,
-  opts: { kinds?: Kind[]; scope?: string; limit?: number; timeoutMs?: number; prefix?: string; stash?: string } = {},
+  opts: { kinds?: Kind[]; scope?: string; memoryScopes?: string[]; limit?: number; timeoutMs?: number; prefix?: string; stash?: string } = {},
 ): Promise<SemanticHit[] | undefined> {
   const r = await ask<{ ok: boolean; hits?: SemanticHit[] }>(
-    { op: "search", query, kinds: opts.kinds, scope: opts.scope, limit: opts.limit ?? 8, prefix: opts.prefix, stash: opts.stash },
+    {
+      op: "search",
+      query,
+      kinds: opts.kinds,
+      scope: opts.scope,
+      ...(opts.memoryScopes ? { memory_scopes: opts.memoryScopes } : {}),
+      limit: opts.limit ?? 8,
+      prefix: opts.prefix,
+      stash: opts.stash,
+    },
     opts.timeoutMs ?? 5000,
   );
   return r?.ok ? (r.hits ?? []) : undefined;

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { config } from "./config.ts";
 import { allMemorySources, convertedFamily, listMd, memoryTriggers, parseMemory, parseSections, projectSlug, type Entry, type Kind } from "./corpus.ts";
@@ -394,9 +394,9 @@ export function repoRoot(cwd: string | undefined): string | undefined {
   return undefined;
 }
 
-// The repo a project rule or lesson is scoped to. A worktree's `.git` is a file naming the main repo's git dir, and
-// the corpus is indexed from the main checkout, so a session in `mendadak-pos-wt-x` still means `mendadak-pos`.
-export function repoName(cwd: string | undefined): string | undefined {
+// The main repo checkout path: a linked worktree's `.git` file points back to `<main>/.git/worktrees/<name>`, so a
+// session in `mendadak-pos-wt-x` resolves to `mendadak-pos` for both project rules and memory scoping.
+export function mainRepoRoot(cwd: string | undefined): string | undefined {
   const root = repoRoot(cwd);
   if (!root) return undefined;
   try {
@@ -404,10 +404,51 @@ export function repoName(cwd: string | undefined): string | undefined {
     if (statSync(dotgit).isFile()) {
       const gitdir = readFileSync(dotgit, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
       const main = gitdir?.match(/^(.*)\/\.git\/worktrees\/[^/]+$/)?.[1];
-      if (main) return basename(main);
+      if (main) return main;
     }
   } catch {}
-  return basename(root);
+  return root;
+}
+
+export function repoName(cwd: string | undefined): string | undefined {
+  const root = mainRepoRoot(cwd);
+  return root ? basename(root) : undefined;
+}
+
+export function sessionScopes(cwd: string | undefined): Set<string> {
+  const scopes = new Set<string>();
+  const addPath = (p: string | undefined) => {
+    if (!p) return;
+    scopes.add(projectSlug(p));
+    if (p.startsWith("/private/var/") || p.startsWith("/private/tmp/")) {
+      scopes.add(projectSlug(p.slice("/private".length)));
+    }
+    try {
+      const real = realpathSync(p);
+      scopes.add(projectSlug(real));
+      if (real.startsWith("/private/var/") || real.startsWith("/private/tmp/")) {
+        scopes.add(projectSlug(real.slice("/private".length)));
+      }
+    } catch {}
+  };
+  addPath(cwd);
+  addPath(repoRoot(cwd));
+  addPath(mainRepoRoot(cwd));
+  return scopes;
+}
+
+export function memoryInScope(
+  m: Pick<Entry, "scope" | "repos">,
+  scopes: Set<string>,
+  repo: string | undefined,
+): "own" | "bound" | false {
+  if (scopes.has(m.scope)) return "own";
+  if (repo && m.repos?.includes(repo)) return "bound";
+  return false;
+}
+
+function displayTitle(title: string): string {
+  return title.split(" · triggers: ")[0] ?? title;
 }
 
 // Commands that take EVERY dirty file in the tree, so they cannot tell this session's work from another's.
@@ -847,15 +888,15 @@ export function memoryPromptText(prompt: string): string {
   return ownWords(prompt).replace(/(^|\s)(?:~|\.\.?)?\/[^\s/]+\/\S*/g, "$1 ").toLowerCase();
 }
 
-// A memory matches when the prompt says one of its trigger words, or, with a warm batasd, when it stands out by meaning
-// (semanticMemories); a cold prompt's meaning match arrives on the next hook call instead. Sharing content words was
-// tried as a third path and dropped: on 500 replayed real prompts it surfaced 273 memories nobody's trigger named, up
-// to 8 on one prompt, and they were mostly unrelated (scripts/listing-replay.ts). Another project's memory needs its
-// trigger, and is listed rather than injected.
+// A memory matches only when it belongs to this project (own cwd, repo root, or main checkout of a worktree) or
+// explicitly binds this repo via `repos:`, and the prompt says one of its trigger words or (with a warm batasd) it
+// stands out by meaning. Unrelated projects' memories never inject automatically; cross-project lookup stays on-demand
+// through mcp__batas__recall.
 function relevantMemories(
   store: Store,
   prompt: string,
-  project: string,
+  scopes: Set<string>,
+  repo: string | undefined,
   skip: string[],
   semantic?: SemanticHit[],
 ): { full: Entry[]; more: Pick<Entry, "id" | "title">[] } {
@@ -864,29 +905,32 @@ function relevantMemories(
   // Funnel SSE brief. URLs and slash commands stay: "docs.ipaymu.com" and "/od-handover" name the topic.
   const lower = memoryPromptText(prompt);
   const triggered = (h: Pick<Entry, "title">) => memoryTriggers(h.title).some((t) => saysTrigger(lower, t));
-  const strong = store.memories(project).filter((h) => !skip.includes(h.id) && triggered(h));
-  const meant = semantic ? semanticMemories(store, project, [...skip, ...strong.map((h) => h.id)], semantic) : { full: [], more: [] };
-  const full = [...strong, ...meant.full].slice(0, config.inject.maxMemories);
-  const elsewhere = store
-    .memoryTitlesOutside(project)
-    .filter((h) => !skip.includes(h.id) && !full.some((f) => f.id === h.id) && triggered(h))
-    // The same memory is often copied into several sibling projects; list each name once.
-    .filter((h, i, all) => all.findIndex((o) => o.id.split("/").pop() === h.id.split("/").pop()) === i);
-  const more = [...strong, ...meant.full, ...meant.more].filter((h) => !full.some((f) => f.id === h.id));
-  return { full, more: [...more, ...elsewhere].slice(0, config.inject.maxMoreMemories) };
+  const own = store.memoriesInScopes(scopes).filter((h) => !skip.includes(h.id) && triggered(h));
+  const meant = semantic ? semanticMemories(store, scopes, repo, [...skip, ...own.map((h) => h.id)], semantic) : { full: [], more: [] };
+  const full = [...own, ...meant.full].slice(0, config.inject.maxMemories);
+  const bound = repo
+    ? store
+        .boundMemories(repo, scopes)
+        .filter((h) => !skip.includes(h.id) && !full.some((f) => f.id === h.id) && triggered(h))
+        .filter((h, i, all) => all.findIndex((o) => o.id.split("/").pop() === h.id.split("/").pop()) === i)
+    : [];
+  const more = [...own, ...meant.full, ...meant.more, ...bound]
+    .filter((h) => !full.some((f) => f.id === h.id))
+    .filter((h, i, all) => all.findIndex((o) => o.id === h.id) === i);
+  return { full, more: more.slice(0, config.inject.maxMoreMemories) };
 }
 
 // Decisions recorded under another project that govern this repo (a memory's `repos:`): emit a single recall cue once
 // per session on its first prompt instead of listing memory titles, so unrelated prompts never inherit cross-project
 // memory text and subagent briefs never expand them via r.fired.
-function listForRepo(store: Store, repo: string | undefined, project: string, state: SessionState, silenced: Set<string>): { text: string; ids: string[] } | undefined {
+function listForRepo(store: Store, repo: string | undefined, scopes: Set<string>, state: SessionState, silenced: Set<string>): { text: string; ids: string[] } | undefined {
   const cueId = repo ? `cue:repo:${repo}` : "";
   if (!repo || state.listed.includes(repo) || silenced.has(cueId)) return undefined;
   state.listed.push(repo);
   const seen = new Set<string>();
   const mems = store
-    .entries("memory")
-    .filter((m) => m.repos?.includes(repo) && m.scope !== project && !silenced.has(m.id))
+    .boundMemories(repo, scopes)
+    .filter((m) => !silenced.has(m.id))
     .filter((m) => {
       const name = m.id.split("/").pop() ?? m.id;
       if (seen.has(name)) return false;
@@ -917,12 +961,18 @@ export function passing(semantic: SemanticHit[], minGap = config.semantic.minGap
 
 function semanticMemories(
   store: Store,
-  project: string,
+  scopes: Set<string>,
+  repo: string | undefined,
   skip: string[],
   semantic: SemanticHit[],
   minGap = config.semantic.memoryGap,
 ): { full: Entry[]; more: Pick<Entry, "id" | "title">[] } {
-  const hits = passing(semantic, minGap, semantic.filter((h) => h.kind === "memory" && !skip.includes(h.id)));
+  const eligible = semantic.filter((h) => {
+    if (h.kind !== "memory" || skip.includes(h.id)) return false;
+    const e = resolve(store, h.id);
+    return !!e && memoryInScope(e, scopes, repo) !== false;
+  });
+  const hits = passing(semantic, minGap, eligible);
   const seen = new Set<string>();
   const unique = hits.filter((h) => {
     const name = h.id.split("/").pop() ?? h.id;
@@ -931,8 +981,8 @@ function semanticMemories(
     return true;
   });
   const entries = unique.map((h) => resolve(store, h.id)).filter((e): e is Entry => !!e);
-  const strong = entries.filter((e, i) => (unique[i]?.cos.g ?? 0) >= config.semantic.fullCos || e.scope === project).slice(0, config.inject.maxMemories);
-  return { full: strong, more: entries.filter((e) => !strong.includes(e)).slice(0, config.inject.maxMoreMemories) };
+  const own = entries.filter((e) => memoryInScope(e, scopes, repo) === "own").slice(0, config.inject.maxMemories);
+  return { full: own, more: entries.filter((e) => !own.includes(e)).slice(0, config.inject.maxMoreMemories) };
 }
 
 // Rules, project rules and lessons whose meaning is close to the prompt: listed by id like a prompt-phrase match, so the
@@ -996,14 +1046,15 @@ export function lateSemantic(
   const minGap = kind === "write" ? config.semantic.writeGap : config.semantic.minGap;
   const silenced = new Set([...state.muted, ...Object.keys(mutedIds())]);
   const skip = [...state.injected, ...state.hinted, ...silenced];
-  const project = input.cwd ? projectSlug(input.cwd) : "";
-  const mem = semanticMemories(store, project, skip, hits, kind === "write" ? minGap : config.semantic.memoryGap);
-  const rules = semanticRules(hits, repoName(input.cwd), new Set(skip), minGap);
+  const scopes = sessionScopes(input.cwd);
+  const repo = repoName(input.cwd);
+  const mem = semanticMemories(store, scopes, repo, skip, hits, kind === "write" ? minGap : config.semantic.memoryGap);
+  const rules = semanticRules(hits, repo, new Set(skip), minGap);
   const lines: string[] = [];
   const fired: string[] = [];
   const full = (e: Entry) => {
     const body = e.body.length > config.inject.memoryChars ? `${e.body.slice(0, config.inject.memoryChars)}…` : e.body;
-    return `### ${e.id} — ${e.title}\n${body}`;
+    return `### ${e.id} — ${displayTitle(e.title)}\n${body}`;
   };
   for (const m of mem.full) {
     const block = full(m);
@@ -1013,7 +1064,7 @@ export function lateSemantic(
     fired.push(m.id);
   }
   for (const m of mem.more) {
-    lines.push(`- ${m.id} — ${m.title}`);
+    lines.push(`- ${m.id} — ${displayTitle(m.title)}`);
     state.hinted.push(m.id);
     fired.push(m.id);
   }
@@ -1177,13 +1228,14 @@ export function evaluate(input: HookInput, store: Store, triggers: Triggers, sem
   const own = probe.prompt ? { ...probe, prompt: ownWords(probe.prompt) } : probe;
   const where = probe.path?.startsWith("/") ? dirname(probe.path) : probe.cmd ? commandDir(probe.cmd, input.cwd) : input.cwd;
   const matches = triggers.match({ ...own, repo: repoName(where) }).filter((m) => !state.injected.includes(m.id) && !silenced.has(m.id));
-  const project = input.cwd ? projectSlug(input.cwd) : "";
+  const scopes = sessionScopes(input.cwd);
+  const repo = repoName(input.cwd);
   const memories =
-    probe.prompt && project
-      ? relevantMemories(store, probe.prompt, project, [...state.injected, ...state.hinted, ...silenced], semantic)
+    probe.prompt && scopes.size
+      ? relevantMemories(store, probe.prompt, scopes, repo, [...state.injected, ...state.hinted, ...silenced], semantic)
       : { full: [], more: [] };
   const meant = probe.prompt
-    ? semanticRules(semantic, repoName(input.cwd), new Set([...state.injected, ...state.hinted, ...silenced, ...matches.map((m) => m.id)]))
+    ? semanticRules(semantic, repo, new Set([...state.injected, ...state.hinted, ...silenced, ...matches.map((m) => m.id)]))
     : [];
   const upkeep = event === "PreToolUse" ? lessonsUpkeep(input, probe) : undefined;
   if (upkeep?.deny) {
@@ -1196,7 +1248,7 @@ export function evaluate(input: HookInput, store: Store, triggers: Triggers, sem
   const opened = probe.cmd
     ? bashLessons(filesInCommand(probe.cmd, commandDir(probe.cmd, input.cwd) ?? input.cwd ?? "/"), input, state)
     : undefined;
-  const repoList = probe.prompt ? listForRepo(store, repoName(input.cwd), project, state, silenced) : undefined;
+  const repoList = probe.prompt ? listForRepo(store, repo, scopes, state, silenced) : undefined;
   if (!matches.length && !meant.length && !memories.full.length && !memories.more.length && !live && !opened && !upkeep && !repoList) return { output: {}, fired: [] };
 
   const sections: string[] = [];
@@ -1244,7 +1296,7 @@ export function evaluate(input: HookInput, store: Store, triggers: Triggers, sem
     let recalledBytes = 0;
     for (const mem of memories.full) {
       const body = mem.body.length > config.inject.memoryChars ? `${mem.body.slice(0, config.inject.memoryChars)}…` : mem.body;
-      const block = `### ${mem.id} — ${mem.title}\n${body}`;
+      const block = `### ${mem.id} — ${displayTitle(mem.title)}\n${body}`;
       if (state.spent + recalledBytes + block.length > config.inject.sessionBytes) {
         overBudget.push(mem);
         continue;
@@ -1256,7 +1308,7 @@ export function evaluate(input: HookInput, store: Store, triggers: Triggers, sem
     }
     const listed: string[] = [];
     for (const mem of [...overBudget, ...memories.more]) {
-      listed.push(`- ${mem.id} — ${mem.title}`);
+      listed.push(`- ${mem.id} — ${displayTitle(mem.title)}`);
       state.hinted.push(mem.id);
       fired.push(mem.id);
     }
@@ -1488,7 +1540,7 @@ async function briefSubagent(input: HookInput, store: Store, semantic: SemanticH
     const e = resolve(store, id);
     if (!e) continue;
     const body = e.body.length > config.inject.memoryChars ? `${e.body.slice(0, config.inject.memoryChars)}…` : e.body;
-    extra.push(`### ${e.id} — ${e.title}\n${body}`);
+    extra.push(`### ${e.id} — ${displayTitle(e.title)}\n${body}`);
   }
   // A memory matched on words can contradict the brief ("jangan commit" matched "commit and push without asking"),
   // and blocking negated words drops real matches ("nggak mau auto compact" is that memory's whole topic), so the
@@ -1554,7 +1606,17 @@ async function main() {
     const own = prompting && config.semantic.promptHook ? ownWords((dispatching ? input.tool_input?.prompt : input.prompt) ?? "").trim().slice(0, 4000) : "";
     // Scoped to the session's repo: the standout gate compares the best hit with this repo's 10th neighbour, which is
     // what actually competes here (an unscoped reference drowned the right lesson in every other repo's entries).
-    const pending = own ? semanticSearch(own, { kinds: SEMANTIC_KINDS, scope: repoName(input.cwd), limit: 12, stash: input.session_id, timeoutMs: Math.max(20, config.latencyBudgetMs.prompt - (performance.now() - started) - 30) }) : undefined;
+    const scopes = sessionScopes(input.cwd);
+    const pending = own
+      ? semanticSearch(own, {
+          kinds: SEMANTIC_KINDS,
+          scope: repoName(input.cwd),
+          memoryScopes: [...scopes],
+          limit: 12,
+          stash: input.session_id,
+          timeoutMs: Math.max(20, config.latencyBudgetMs.prompt - (performance.now() - started) - 30),
+        })
+      : undefined;
     const store = new Store();
     store.refresh("rules", prompting ? allMemorySources() : [], join(config.stateDir, "parse-cache.json"));
     if (pending) {

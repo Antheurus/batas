@@ -106,7 +106,12 @@ class Daemon:
         if "entries" not in self.db.table_names():
             return
         tbl = self.db.open_table("entries").to_arrow()
-        meta = tbl.select(["id", "kind", "scope", "title", "source", "hash"]).to_pylist()
+        names = set(tbl.schema.names)
+        cols_to_read = ["id", "kind", "scope", "title", "source", "hash"] + (["repos"] if "repos" in names else [])
+        meta = tbl.select(cols_to_read).to_pylist()
+        if "repos" not in names:
+            for m in meta:
+                m["repos"] = ""
         # Straight from the Arrow buffer: to_pydict() made ~9M Python floats first, and the heap never shrank back.
         vec = {}
         for k in MODELS:
@@ -118,7 +123,7 @@ class Daemon:
     def persist(self, meta, vec):
         import pyarrow as pa
 
-        data = {k: [m[k] for m in meta] for k in ("id", "kind", "scope", "title", "source", "hash")}
+        data = {k: [m.get(k, "") for m in meta] for k in ("id", "kind", "scope", "repos", "title", "source", "hash")}
         for key in MODELS:
             dim = vec[key].shape[1]
             data[key] = pa.FixedSizeListArray.from_arrays(pa.array(vec[key].reshape(-1)), dim)
@@ -165,18 +170,22 @@ class Daemon:
             meta, vec = self.index.snapshot()
             have = {m["id"]: i for i, m in enumerate(meta)}
             keep_meta, keep_idx, todo = [], [], []
+            meta_changed = False
             for r in rows:
+                repos_str = ",".join(r.get("repos") or [])
                 i = have.get(r["id"])
                 if i is not None and meta[i]["hash"] == r["hash"]:
-                    keep_meta.append({**meta[i], "kind": r["kind"], "scope": r["scope"], "title": r["title"], "source": r["source"]})
+                    if meta[i].get("repos", "") != repos_str or meta[i].get("scope") != r["scope"]:
+                        meta_changed = True
+                    keep_meta.append({**meta[i], "kind": r["kind"], "scope": r["scope"], "repos": repos_str, "title": r["title"], "source": r["source"]})
                     keep_idx.append(i)
                 else:
-                    todo.append(r)
+                    todo.append({**r, "repos": repos_str})
             removed = len(meta) - len(keep_idx)
             new_meta = keep_meta
             new_vec = {k: vec[k][keep_idx] if keep_idx else None for k in MODELS}
             self.last_stamp = stamp
-            if not todo and not removed:
+            if not todo and not removed and not meta_changed:
                 self.index.synced_at = time.time()
                 return {"changed": 0, "removed": 0, "total": len(meta)}
             t = time.time()
@@ -188,7 +197,7 @@ class Daemon:
                     for k in MODELS:
                         v = self.encode(k, docs, query=False).astype("float32")
                         new_vec[k] = v if new_vec[k] is None else np.vstack([new_vec[k], v])
-                    new_meta = new_meta + [{k: r[k] for k in ("id", "kind", "scope", "title", "source", "hash")} for r in chunk]
+                    new_meta = new_meta + [{k: r[k] for k in ("id", "kind", "scope", "repos", "title", "source", "hash")} for r in chunk]
                 self.persist(new_meta, new_vec)
                 self.index.meta, self.index.vec = new_meta, new_vec
             self.release()
@@ -198,7 +207,7 @@ class Daemon:
         finally:
             self.index.syncing = False
 
-    def search(self, query, kinds=None, scope=None, limit=8, prefix=None):
+    def search(self, query, kinds=None, scope=None, limit=8, prefix=None, memory_scopes=None):
         np = self.index.np
         meta, vec = self.index.snapshot()
         if not meta:
@@ -207,12 +216,21 @@ class Daemon:
         mask = np.ones(len(meta), dtype=bool)
         if kinds:
             mask &= np.isin(cols["kind"], list(kinds))
+        scope_set = set(memory_scopes) if memory_scopes is not None else None
         # A repo's memories are scoped by the Claude project slug of its path ("-Users-...-mendadak-pos").
-        own = lambda m: m["scope"] == scope or (m["kind"] == "memory" and m["scope"].endswith("-" + scope))
-        if scope:
-            # Memories cross repo lines: Funnel's decisions are recorded under its backend project and govern its
-            # frontend repos too, so a scoped search keeps every project's memories (ranked as "other" unless the
-            # session's own) and drops only other repos' rules, lessons and history.
+        own = lambda m: (m["scope"] == scope) or (
+            m["kind"] == "memory" and (m["scope"] in scope_set if scope_set is not None else bool(scope) and m["scope"].endswith("-" + scope))
+        )
+        if scope_set is not None:
+            # Hook searches isolate memories strictly to the active project(s) and cross-project memories explicitly
+            # bound via `repos:`; mcp__batas__recall omits memory_scopes so on-demand cross-project recall stays open.
+            mem_allowed = np.array([
+                m["kind"] == "memory" and (m["scope"] in scope_set or (bool(scope) and scope in cols["repos"][i]))
+                for i, m in enumerate(meta)
+            ])
+            non_mem_allowed = (cols["kind"] != "memory") & ((cols["scope"] == "global") | ((cols["scope"] == scope) if scope else False))
+            mask &= non_mem_allowed | mem_allowed
+        elif scope:
             mask &= (cols["scope"] == "global") | (cols["scope"] == scope) | (cols["kind"] == "memory")
         if prefix:
             mask &= np.array([m["id"].startswith(prefix) for m in meta])
@@ -248,7 +266,11 @@ class Daemon:
         # Kind and scope as arrays, rebuilt only when the row list itself is replaced by a sync.
         if getattr(self, "_cols_for", None) is not meta:
             np = self.index.np
-            self._cols = {"kind": np.array([m["kind"] for m in meta]), "scope": np.array([m["scope"] for m in meta])}
+            self._cols = {
+                "kind": np.array([m["kind"] for m in meta]),
+                "scope": np.array([m["scope"] for m in meta]),
+                "repos": [set(m.get("repos", "").split(",")) - {""} for m in meta],
+            }
             self._cols_for = meta
         return self._cols
 
@@ -269,7 +291,7 @@ class Daemon:
             return {"ok": True, "pid": os.getpid()}
         if op == "search":
             t = time.time()
-            hits = self.search(req["query"], req.get("kinds"), req.get("scope"), int(req.get("limit", 8)), req.get("prefix"))
+            hits = self.search(req["query"], req.get("kinds"), req.get("scope"), int(req.get("limit", 8)), req.get("prefix"), req.get("memory_scopes"))
             # A caller that could not wait (the prompt hook on a GPU that had powered down) leaves a key; the result is
             # kept for its next call to take, so a slow first query costs nobody a wait.
             if req.get("stash"):

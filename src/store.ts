@@ -117,8 +117,12 @@ export class Store {
     return this.entries("memory").filter((e) => e.scope === scope);
   }
 
-  memoryTitlesOutside(scope: string): Pick<Entry, "id" | "scope" | "title">[] {
-    return this.entries("memory").filter((e) => e.scope !== scope);
+  memoriesInScopes(scopes: Set<string>): Entry[] {
+    return this.entries("memory").filter((e) => scopes.has(e.scope));
+  }
+
+  boundMemories(repo: string, excludeScopes: Set<string>): Entry[] {
+    return this.entries("memory").filter((e) => !excludeScopes.has(e.scope) && !!e.repos?.includes(repo));
   }
 
   links(id: string): { dst: string; kind: string }[] {

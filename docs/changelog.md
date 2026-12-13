@@ -1,5 +1,14 @@
 # batas Changelog
 
+## v0.30.0 — Isolasi memori ketat per-project di hook, bebas sampah lintas-project
+
+- Hook `batas` (prompt, semantic, `Stop`, dan subagent) sekarang hanya menyuntik memori milik **project aktif** (termasuk subfolder dan git worktree-nya) serta memori dari project lain yang memang eksplisit men-tag `repos:` ke repo aktif. Memori dari project acak (`mendadak-pos`, `otofiliate`, `video-maker`, dll.) tidak lagi bocor ke repo lain seperti TurboEA / Brighty atau `cc-toriq`.
+- Pencarian lintas-project tetap berfungsi penuh saat dibutuhkan secara eksplisit lewat `mcp__batas__recall`.
+- Daftar kata pemicu mentah (` · triggers: ...`) tidak lagi ikut ditempel ke konteks AI saat memori disuntik, dan batas daftar tambahan dirapikan ke maksimal 5 baris (`maxMemories: 2` full body) agar konteks tetap ramping.
+- Tidak perlu tindakan tambahan; `batasd` sudah disinkronkan dan perubahan langsung aktif di sesi berikutnya.
+
+---
+
 ## v0.29.1 — Hook lintas-project cukup memberi satu baris pengingat recall
 
 - Saat memulai sesi di repo yang punya keputusan lintas-project, hook `batas` sekarang hanya menampilkan satu baris pengingat singkat untuk memanggil `recall` bila relevan — tidak lagi langsung memuat daftar judul memori dari project lain di prompt pertama.
