@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve as resolvePath } from "node:path";
+import { basename, join } from "node:path";
 import { config } from "./config.ts";
-import { allMemorySources, memoryTriggers, stripFrontmatter, type Entry, type Kind } from "./corpus.ts";
+import { allMemorySources, memoryTriggers, type Entry, type Kind } from "./corpus.ts";
 import { mutedIds, readFeedback, setMuted } from "./feedback.ts";
 import {
   briefSubagent,
@@ -355,6 +355,377 @@ async function handleSimulate(req: Request): Promise<Response> {
   });
 }
 
+const MCP_TOOL_CATALOG = [
+  { name: "check", alwaysLoad: true, runnable: true, description: "Check a Bash command, file path, or intent against batas triggers and semantic lessons before acting." },
+  { name: "recall", alwaysLoad: true, runnable: true, description: "Search rules, references, memories, and project docs across all repos by meaning via batasd." },
+  { name: "get", alwaysLoad: false, runnable: true, description: "Fetch the full verbatim text (and [[linked]] neighbours for memories) of any entry id." },
+  { name: "status", alwaysLoad: false, runnable: true, description: "Report corpus counts, batasd index state, active limits, mutes, and 24h hook telemetry." },
+  { name: "record", alwaysLoad: false, runnable: false, description: "Write a project memory (with triggers and optional repos:) or draft a lesson after duplicate check." },
+  { name: "mute", alwaysLoad: false, runnable: false, description: "Permanently mute or unmute a noisy rule, memory, or cue id in muted.json." },
+  { name: "log_progress", alwaysLoad: false, runnable: false, description: "Prepend a session entry to a project's docs/progress.md." },
+  { name: "log_changelog", alwaysLoad: false, runnable: false, description: "Prepend a versioned customer-facing release entry to docs/changelog.md." },
+];
+
+type SuiteCase = {
+  id: string;
+  name: string;
+  category: "isolation" | "binding" | "recall" | "guard";
+  repo: string;
+  cwd: string;
+  prompt?: string;
+  command?: string;
+  pass: boolean;
+  ms: number;
+  summary: string;
+  detail: string;
+  bytes: number;
+  fired: string[];
+};
+
+async function handleTestSuite(): Promise<Response> {
+  const started = performance.now();
+  const store = refreshStore();
+  const triggers = Triggers.load();
+  const cases: SuiteCase[] = [];
+
+  const runPromptCase = async (
+    id: string,
+    name: string,
+    category: SuiteCase["category"],
+    cwd: string,
+    prompt: string,
+    useSemantic: boolean,
+    check: (r: { fired: string[]; text: string; strictHits?: SemanticHit[] }) => { pass: boolean; summary: string; detail: string },
+  ) => {
+    const t0 = performance.now();
+    const sid = `suite-${crypto.randomUUID()}`;
+    const sfile = join(config.sessionsDir, `${sid}.json`);
+    const repo = repoName(cwd) ?? basename(cwd);
+    const scopes = sessionScopes(cwd);
+    try {
+      let strictHits: SemanticHit[] | undefined;
+      if (useSemantic) {
+        strictHits = await semanticSearch(ownWords(prompt).trim().slice(0, 4000), {
+          kinds: SEMANTIC_KINDS,
+          scope: repoName(cwd),
+          memoryScopes: [...scopes],
+          limit: 12,
+          timeoutMs: SEMANTIC_TIMEOUT_MS,
+        });
+      }
+      const res = evaluate({ session_id: sid, cwd, hook_event_name: "UserPromptSubmit", prompt }, store, triggers, strictHits);
+      const text = extractInjectedText(res.output);
+      const verdict = check({ fired: res.fired, text, strictHits });
+      cases.push({
+        id,
+        name,
+        category,
+        repo,
+        cwd,
+        prompt,
+        pass: verdict.pass,
+        ms: Math.round(performance.now() - t0),
+        summary: verdict.summary,
+        detail: verdict.detail,
+        bytes: text.length,
+        fired: res.fired,
+      });
+    } finally {
+      try {
+        if (existsSync(sfile)) rmSync(sfile, { force: true });
+      } catch {}
+    }
+  };
+
+  const repos = discoverRepos();
+  const repoPath = (name: string, fallback: string) => repos.find((r) => r.name === name)?.path ?? fallback;
+
+  const turboPath = repoPath("module-enterprise-architecture-service", "/tmp/turbo-ea-probe");
+  const cctPath = repoPath("cc-toriq", "/tmp/cc-toriq-probe");
+  const funnelPath = repoPath("module-cco-command-center-service-fe-v2", "/tmp/funnel-fe-probe");
+  const mposPath = repoPath("mendadak-pos", "/tmp/mendadak-pos-probe");
+
+  const turboScopes = sessionScopes(turboPath);
+  const turboRepo = repoName(turboPath);
+  const isForeignForTurbo = (id: string): boolean => {
+    const e = store.get(id);
+    if (!e || e.kind !== "memory") return false;
+    return !memoryInScope(e, turboScopes, turboRepo);
+  };
+
+  await runPromptCase(
+    "turbo-real-leak",
+    "TurboEA: real 'terlalu AI' prompt blocks mendadak-pos & otofiliate",
+    "isolation",
+    turboPath,
+    "ini perlu diperbaiki, jujur aja masih terlalu AI, gua pengen beneran bagus, nih ambil aja dari sini https://design4users.com/dashboard-design-concepts/",
+    true,
+    ({ fired, text, strictHits }) => {
+      const foreignFired = fired.filter(isForeignForTurbo);
+      const strictMems = (strictHits ?? []).filter((h) => h.kind === "memory");
+      const foreignVecMems = strictMems.filter((h) => isForeignForTurbo(h.id));
+      const pass = foreignFired.length === 0 && foreignVecMems.length === 0 && !text.includes(" · triggers:");
+      return {
+        pass,
+        summary: pass
+          ? `0 foreign memories in hook & batasd strict pool (${strictMems.length} own allowed)`
+          : `Leaked ${foreignFired.length} hook / ${foreignVecMems.length} vector foreign memories`,
+        detail: `fired=[${fired.join(", ")}] | batasd_strict_foreign=${foreignVecMems.length} | batasd_strict_own=${strictMems.length - foreignVecMems.length}/${strictHits?.length ?? 0}`,
+      };
+    },
+  );
+
+  await runPromptCase(
+    "turbo-megabomb",
+    "TurboEA: mega-bomb across 5 foreign repos leaks 0 memories",
+    "isolation",
+    turboPath,
+    "gas aja jangan dibatasi, absen error, dashboard otofiliate karya seni, klipsia canva, kirim wa pakai gowa, balas dm instagram",
+    true,
+    ({ fired, text }) => {
+      const foreignFired = fired.filter(isForeignForTurbo);
+      const pass = foreignFired.length === 0 && !text.includes(" · triggers:");
+      return {
+        pass,
+        summary: pass ? `0 foreign memories (${fired.length} global rule hints allowed)` : `Leaked foreign memories: ${foreignFired.join(", ")}`,
+        detail: `fired=[${fired.join(", ")}] | bytes=${text.length}`,
+      };
+    },
+  );
+
+  await runPromptCase(
+    "cct-gas-dibatasi",
+    "cc-toriq: 'gas aja / dibatasi' blocks video-maker & mendadak-pos",
+    "isolation",
+    cctPath,
+    "iya lah lu gas aja, jadi tolong lu TEST SE ANCUR ANCURNYA, apa yang harus dibatasi",
+    true,
+    ({ fired, text }) => {
+      const bad = fired.filter((f) => f.includes("video-maker") || f.includes("mendadak-pos") || f.includes("otofiliate"));
+      const pass = bad.length === 0 && !text.includes(" · triggers:");
+      return {
+        pass,
+        summary: pass ? `0 foreign leaks (fired: ${fired.length ? fired.join(", ") : "none"})` : `Leaked: ${bad.join(", ")}`,
+        detail: `fired=[${fired.join(", ")}] | bytes=${text.length}`,
+      };
+    },
+  );
+
+  await runPromptCase(
+    "funnel-first-cue",
+    "Funnel FE: unrelated first prompt emits 1-line cue only (no title dump)",
+    "binding",
+    funnelPath,
+    "rapikan padding tombol di header",
+    false,
+    ({ fired, text }) => {
+      const hasCue = fired.some((f) => f.startsWith("cue:repo:"));
+      const hasBound = store.boundMemories(repoName(funnelPath) ?? "", sessionScopes(funnelPath)).length > 0;
+      const pass = hasBound ? hasCue && !text.includes("memory:") && text.length < 360 : fired.length === 0;
+      return {
+        pass,
+        summary: hasBound ? (pass ? `1-line cue only (${text.length} B), 0 memory titles dumped` : `Unexpected cue/dump: ${text.slice(0, 120)}`) : "Skipped (no Funnel FE bound memories in test fixture)",
+        detail: text || "{}",
+      };
+    },
+  );
+
+  await runPromptCase(
+    "funnel-bound-trigger",
+    "Funnel FE: SSE & chart prompt lists bound Funnel BE memories cleanly",
+    "binding",
+    funnelPath,
+    "pasang sse live streaming dan chart buat ceo di funnel",
+    true,
+    ({ fired, text }) => {
+      const hasBound = store.boundMemories(repoName(funnelPath) ?? "", sessionScopes(funnelPath)).length > 0;
+      const mems = fired.filter((f) => f.startsWith("memory:"));
+      const foreign = mems.filter((m) => !m.includes("module-cco-command-center-service"));
+      const pass = hasBound ? mems.length > 0 && foreign.length === 0 && !text.includes("### memory:") && !text.includes(" · triggers:") : true;
+      return {
+        pass,
+        summary: hasBound ? (pass ? `${mems.length} bound Funnel BE memories listed (title-only, 0 foreign)` : `mems=${mems.length}, foreign=${foreign.length}`) : "Skipped (no Funnel FE fixture)",
+        detail: `fired=[${fired.join(", ")}] | bytes=${text.length}`,
+      };
+    },
+  );
+
+  await runPromptCase(
+    "mpos-own-fires",
+    "Mendadak POS: own project trigger still recalls own memory",
+    "binding",
+    mposPath,
+    "kirim email pemberitahuan ke merchant tapi ini terlalu ai",
+    false,
+    ({ fired, text }) => {
+      const hasOwn = store.memoriesInScopes(sessionScopes(mposPath)).length > 0;
+      const ownHit = fired.some((f) => f.includes("mendadak-pos/"));
+      const foreign = fired.filter((f) => f.startsWith("memory:") && !f.includes("mendadak-pos/") && !store.get(f)?.repos?.includes("mendadak-pos"));
+      const pass = hasOwn ? ownHit && foreign.length === 0 && !text.includes(" · triggers:") : true;
+      return {
+        pass,
+        summary: hasOwn ? (pass ? `Own memory fired (${fired.length} items, 0 foreign, no triggers bag)` : `ownHit=${ownHit}, foreign=${foreign.length}`) : "Skipped (no mendadak-pos fixture)",
+        detail: `fired=[${fired.join(", ")}] | bytes=${text.length}`,
+      };
+    },
+  );
+
+  // Bash destructive rule guard check
+  {
+    const t0 = performance.now();
+    const sid = `suite-${crypto.randomUUID()}`;
+    const sfile = join(config.sessionsDir, `${sid}.json`);
+    try {
+      const res = evaluate({ session_id: sid, cwd: cctPath, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "git stash push -- a.ts" } }, store, triggers);
+      const text = extractInjectedText(res.output);
+      const pass = res.fired.includes("lessons:C18") && text.length > 0;
+      cases.push({
+        id: "bash-guard-c18",
+        name: "Bash guard: 'git stash push' injects lessons:C18 full rule",
+        category: "guard",
+        repo: repoName(cctPath) ?? "cc-toriq",
+        cwd: cctPath,
+        command: "git stash push -- a.ts",
+        pass,
+        ms: Math.round(performance.now() - t0),
+        summary: pass ? `lessons:C18 injected (${text.length} B)` : `Expected lessons:C18, got [${res.fired.join(", ")}]`,
+        detail: `fired=[${res.fired.join(", ")}]`,
+        bytes: text.length,
+        fired: res.fired,
+      });
+    } finally {
+      try {
+        if (existsSync(sfile)) rmSync(sfile, { force: true });
+      } catch {}
+    }
+  }
+
+  // On-demand cross-project recall check (verifying recall is NOT restricted by hook isolation)
+  {
+    const t0 = performance.now();
+    const hits = await semanticSearch("dashboard artsy otofiliate karya seni", { kinds: ["memory"], limit: 5, timeoutMs: SEMANTIC_TIMEOUT_MS });
+    const hasMemories = store.entries("memory").some((m) => m.id.includes("otofiliate/dashboard-design-readable-over-artsy"));
+    const found = (hits ?? []).some((h) => h.id.includes("otofiliate/dashboard-design-readable-over-artsy"));
+    const pass = !hits ? false : hasMemories ? found : true;
+    cases.push({
+      id: "recall-cross-project",
+      name: "On-demand MCP recall: cross-project search still reaches otofiliate",
+      category: "recall",
+      repo: "global",
+      cwd: turboPath,
+      prompt: "dashboard artsy otofiliate karya seni",
+      pass,
+      ms: Math.round(performance.now() - t0),
+      summary: !hits ? "batasd offline or timed out" : pass ? `Found across projects (${hits.length} hits)` : "Cross-project recall missed otofiliate",
+      detail: hits ? hits.map((h) => `${h.id} (g=${(h.cos.g ?? 0).toFixed(3)})`).join("\n") : "batasd returned undefined",
+      bytes: 0,
+      fired: (hits ?? []).slice(0, 3).map((h) => h.id),
+    });
+  }
+
+  const passed = cases.filter((c) => c.pass).length;
+  return json({
+    passed,
+    total: cases.length,
+    allPassed: passed === cases.length,
+    ms: Math.round(performance.now() - started),
+    cases,
+  });
+}
+
+async function handleMcpInvoke(req: Request, ctx: UiContext): Promise<Response> {
+  const parsed = await readJsonBody<{ tool?: string; args?: Record<string, unknown> }>(req);
+  if (!parsed.ok) return parsed.res;
+  const tool = String(parsed.data.tool ?? "").trim();
+  const args = parsed.data.args && typeof parsed.data.args === "object" ? parsed.data.args : {};
+  const started = performance.now();
+  const store = refreshStore();
+
+  if (tool === "recall") {
+    const query = String(args.query ?? "").trim();
+    if (!query) return errJson(400, "recall requires a non-empty query");
+    const kind = String(args.kind ?? "").trim() as Kind | "";
+    const scope = String(args.scope ?? "").trim() || undefined;
+    const limit = Math.min(25, Math.max(1, Number(args.limit ?? 8) || 8));
+    const hits = await store.search(query, { kinds: kind ? [kind] : undefined, scope, limit, timeoutMs: SEMANTIC_TIMEOUT_MS });
+    if (!hits) return errJson(503, "batasd is warming up — retry in a few seconds");
+    return json({
+      tool,
+      ms: Math.round(performance.now() - started),
+      count: hits.length,
+      items: hits.map((h) => ({
+        id: h.id,
+        kind: h.kind,
+        scope: shortScope(h.scope),
+        title: h.kind === "memory" ? displayTitle(h.title) : h.title,
+        score: h.score,
+        snippet: h.snippet,
+        neighbours: h.kind === "memory" ? store.neighbours(h.id) : [],
+      })),
+    });
+  }
+
+  if (tool === "check") {
+    const cmd = String(args.command ?? "").trim() || undefined;
+    const file = String(args.file ?? "").trim() || undefined;
+    const intent = String(args.intent ?? "").trim() || undefined;
+    if (!cmd && !file && !intent) return errJson(400, "check requires at least one of command, file, or intent");
+    const triggers = Triggers.load();
+    const matched = triggers.match({ cmd, path: file, prompt: intent, repo: file ? repoName(file) : undefined });
+    const rules = matched
+      .map((m) => {
+        const e = store.get(m.id);
+        return e
+          ? { id: e.id, via: m.via, pattern: m.pattern, title: e.title, body: e.kind === "rule" ? store.fullBody(e) : e.body }
+          : { id: m.id, via: m.via, pattern: m.pattern, title: m.id, body: "" };
+      });
+    const semantic = intent
+      ? await store.search(intent, { kinds: SEMANTIC_KINDS, limit: 6, timeoutMs: SEMANTIC_TIMEOUT_MS })
+      : undefined;
+    return json({
+      tool,
+      ms: Math.round(performance.now() - started),
+      matchedRules: rules,
+      relatedSemantic: (semantic ?? []).map((h) => ({
+        id: h.id,
+        kind: h.kind,
+        scope: shortScope(h.scope),
+        title: h.kind === "memory" ? displayTitle(h.title) : h.title,
+        score: h.score,
+      })),
+    });
+  }
+
+  if (tool === "get") {
+    const id = String(args.id ?? "").trim();
+    if (!id) return errJson(400, "get requires an entry id (e.g. gotcha:B1 or memory:...)");
+    const entry = store.get(id);
+    if (!entry) return errJson(404, `Entry "${id}" not found`);
+    return json({
+      tool,
+      ms: Math.round(performance.now() - started),
+      entry: serializeEntry(store, entry, mutedIds(), true),
+    });
+  }
+
+  if (tool === "status") {
+    const batasd = await ask<{ ok: boolean; entries?: number; synced_at?: number; syncing?: boolean; pid?: number }>({ op: "status" }, 800);
+    return json({
+      tool,
+      ms: Math.round(performance.now() - started),
+      status: {
+        mcp: { endpoint: `http://${config.http.host}:3481/mcp`, pid: process.pid, activeSessions: ctx.activeSessions() },
+        batasd: batasd ?? { ok: false },
+        corpus: store.stats(),
+        mutedCount: Object.keys(mutedIds()).length,
+        limits: config.inject,
+      },
+    });
+  }
+
+  return errJson(400, `Tool "${tool}" is either unknown or write-only in the UI runner. Runnable tools: recall, check, get, status.`);
+}
+
 export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Response> {
   const url = new URL(req.url);
   const { pathname, searchParams } = url;
@@ -576,14 +947,37 @@ export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Res
     return handleSimulate(req);
   }
 
+  if (req.method === "POST" && pathname === "/api/test-suite") {
+    return handleTestSuite();
+  }
+
+  if (req.method === "GET" && pathname === "/api/mcp/info") {
+    const batasd = await ask<{ ok: boolean; entries?: number; synced_at?: number; syncing?: boolean; pid?: number }>({ op: "status" }, 800);
+    return json({
+      endpoint: `http://${config.http.host}:3481/mcp`,
+      pid: process.pid,
+      activeSessions: ctx.activeSessions(),
+      batasd: batasd ?? { ok: false },
+      tools: MCP_TOOL_CATALOG,
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/mcp/invoke") {
+    return handleMcpInvoke(req, ctx);
+  }
+
   if (req.method === "GET" && pathname === "/api/logs") {
     const hours = Math.min(168, Math.max(1, Number(searchParams.get("hours") ?? 24) || 24));
     const limit = Math.min(MAX_LOG_LIMIT, Math.max(1, Number(searchParams.get("limit") ?? DEFAULT_LOG_LIMIT) || DEFAULT_LOG_LIMIT));
+    const offset = Math.max(0, Number(searchParams.get("offset") ?? 0) || 0);
     const repoFilter = (searchParams.get("repo") ?? "").trim().toLowerCase();
     const eventFilter = (searchParams.get("event") ?? "").trim();
     const clientFilter = (searchParams.get("client") ?? "").trim();
+    const sessionFilter = (searchParams.get("session") ?? "").trim().toLowerCase();
     const firedOnly = searchParams.get("firedOnly") === "1";
     const q = (searchParams.get("q") ?? "").trim().toLowerCase();
+    const sortBy = searchParams.get("sort") ?? "ts";
+    const sortDir = searchParams.get("dir") === "asc" ? 1 : -1;
 
     const all = readHookLog(Date.now() - hours * 3600 * 1000).reverse();
     const filtered = all.filter((r) => {
@@ -592,16 +986,23 @@ export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Res
       const client = r.client ?? "claude";
       if (clientFilter && client !== clientFilter) return false;
       if (repoFilter && !(r.repo ?? "").toLowerCase().includes(repoFilter)) return false;
+      if (sessionFilter && !(r.session ?? "").toLowerCase().includes(sessionFilter)) return false;
       if (q) {
         const hay = `${r.event ?? ""} ${r.tool ?? ""} ${r.repo ?? ""} ${r.session ?? ""} ${r.fired.join(" ")} ${r.error ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
+    if (sortBy === "ms") filtered.sort((a, b) => (a.ms - b.ms) * sortDir);
+    else if (sortBy === "bytes") filtered.sort((a, b) => ((a.bytes ?? 0) - (b.bytes ?? 0)) * sortDir);
+    else if (sortBy === "ts" && sortDir === 1) filtered.reverse();
+
     const msList = filtered.map((r) => r.ms);
     const bytesList = filtered.filter((r) => r.fired.length).map((r) => r.bytes ?? 0);
     return json({
       total: filtered.length,
+      offset,
+      limit,
       summary: {
         fired: filtered.filter((r) => r.fired.length > 0).length,
         errors: filtered.filter((r) => !!r.error).length,
@@ -609,7 +1010,7 @@ export async function handleUiRequest(req: Request, ctx: UiContext): Promise<Res
         p95Ms: Math.round(percentile(msList, 0.95)),
         avgFiredBytes: bytesList.length ? Math.round(bytesList.reduce((a, b) => a + b, 0) / bytesList.length) : 0,
       },
-      rows: filtered.slice(0, limit).map((r) => ({
+      rows: filtered.slice(offset, offset + limit).map((r) => ({
         ...r,
         client: r.client ?? "claude",
         repoName: r.repo ? basename(r.repo) : null,

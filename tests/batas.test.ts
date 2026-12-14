@@ -2626,7 +2626,10 @@ describe("web workbench UI", () => {
       const html = await htmlRes.text();
       expect(html).toContain("Guardrail Workbench");
       expect(html).toContain("Guardrail Overview");
-      expect(html).toContain("Hook Simulator");
+      expect(html).toContain("Test Suite &amp; Hook Simulator");
+      expect(html).toContain("Live MCP Tool Workbench");
+      expect(html).toContain("cmdk-dialog");
+      expect(html).toContain("createRepoCombobox");
 
       const favRes = await fetch(`${base}/favicon.svg`);
       expect(favRes.status).toBe(200);
@@ -2728,8 +2731,70 @@ describe("web workbench UI", () => {
       });
       expect(badSim.status).toBe(400);
 
-      const logs = (await (await fetch(`${base}/api/logs?hours=24&limit=10`)).json()) as { rows: unknown[]; total: number };
+      const logs = (await (await fetch(`${base}/api/logs?hours=24&limit=10&offset=0&sort=ms&dir=desc`)).json()) as {
+        rows: unknown[];
+        total: number;
+        offset: number;
+        limit: number;
+      };
       expect(Array.isArray(logs.rows)).toBe(true);
+      expect(logs.offset).toBe(0);
+      expect(logs.limit).toBe(10);
+
+      const mcpInfo = (await (await fetch(`${base}/api/mcp/info`)).json()) as {
+        endpoint: string;
+        tools: { name: string; alwaysLoad: boolean; runnable: boolean }[];
+      };
+      expect(mcpInfo.endpoint).toContain("/mcp");
+      expect(mcpInfo.tools.length).toBe(8);
+      expect(mcpInfo.tools.find((t) => t.name === "recall")?.alwaysLoad).toBe(true);
+      expect(mcpInfo.tools.find((t) => t.name === "check")?.alwaysLoad).toBe(true);
+
+      const mcpStatus = (await (
+        await fetch(`${base}/api/mcp/invoke`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ tool: "status", args: {} }),
+        })
+      ).json()) as { tool: string; status: { corpus: { kind: string; n: number }[] } };
+      expect(mcpStatus.tool).toBe("status");
+      expect(mcpStatus.status.corpus.find((c) => c.kind === "memory")?.n ?? 0).toBeGreaterThan(0);
+
+      const mcpCheck = (await (
+        await fetch(`${base}/api/mcp/invoke`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ tool: "check", args: { command: "git stash push -- a.ts" } }),
+        })
+      ).json()) as { tool: string; matchedRules: { id: string }[] };
+      expect(mcpCheck.matchedRules.some((r) => r.id === "lessons:C18")).toBe(true);
+
+      const mcpGet = (await (
+        await fetch(`${base}/api/mcp/invoke`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ tool: "get", args: { id: "memory:-tmp-demo/land-without-asking" } }),
+        })
+      ).json()) as { tool: string; entry: { id: string; body: string } };
+      expect(mcpGet.entry.id).toBe("memory:-tmp-demo/land-without-asking");
+
+      const mcpBad = await fetch(`${base}/api/mcp/invoke`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tool: "record", args: {} }),
+      });
+      expect(mcpBad.status).toBe(400);
+
+      const beforeSuiteSessions = existsSync(config.sessionsDir) ? readdirSync(config.sessionsDir).length : 0;
+      const suite = (await (await fetch(`${base}/api/test-suite`, { method: "POST" })).json()) as {
+        total: number;
+        passed: number;
+        cases: { id: string; pass: boolean }[];
+      };
+      expect(suite.total).toBe(8);
+      expect(suite.cases.some((c) => c.id === "bash-guard-c18" && c.pass)).toBe(true);
+      const afterSuiteSessions = existsSync(config.sessionsDir) ? readdirSync(config.sessionsDir).length : 0;
+      expect(afterSuiteSessions).toBe(beforeSuiteSessions);
     } finally {
       void http.stop(true);
     }

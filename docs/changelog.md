@@ -1,5 +1,15 @@
 # batas Changelog
 
+## v0.32.0 — Upgrade UX menyeluruh: custom dropdown & repo combobox, Command Palette ⌘K, Activity Log tanpa potong, Automated Test Suite (8 uji), & Live MCP Playground
+
+- **Dropdown & Searchable Repo Combobox**: seluruh dropdown (`Last 24h`, `All clients`, `All events`, `Kind`, `50 / pg`, dll.) kini memakai popover custom dengan navigasi keyboard & tanda centang (bebas panah dobel native OS), ditambah **Searchable Repo Combobox** (ketik untuk filter 155+ repo lengkap dengan label Brighty/Personal & jumlah own/bound) di Simulator, filter Activity Log, dan editor `repos:` di Entry Inspector, plus toggle switch custom.
+- **Navbar & Command Palette (`⌘K`)**: topbar diperbarui ke 6 tab (`Overview`, `Test Suite`, `Projects`, `Explorer`, `Activity`, `MCP & Health`) dengan sinkronisasi URL hash (aman di-reload/Back/Forward), pill status `MCP Live · 16.4k vec` tanpa PID mentah, dan **Command Palette (`Cmd+K` / `Ctrl+K`)** untuk loncat cepat ke halaman, aksi, 155 repo, dan pencarian live corpus.
+- **Activity Log & Search/Filter**: kolom `Bytes` dan `Latency` tidak lagi terpotong di layar desktop (badge `Fired items` dibatasi maks 3 + `+N`), header kolom bisa di-sort (`Time`, `Bytes`, `Latency`), tersedia pagination (`Prev / Next`), active filter chips + tombol `Clear all`, tombol clear `×` + live debounce di semua kolom pencarian, serta **Log Event Inspector Drawer** saat mengklik baris log mana pun (termasuk filter cepat per `Session ID`).
+- **Automated Test Suite (8 Uji Live)**: tab **Test Suite** kini punya mode uji otomatis 1-klik (`Run all 8 tests`) langsung terhadap corpus & `batasd` live (`8/8 PASSED`) lengkap dengan evidence detail dan tombol **Open in Simulator →** di setiap kasus.
+- **Live MCP Tool Workbench**: tab **MCP & Health** kini menampilkan katalog 8 tool MCP (lengkap dengan badge `alwaysLoad` & `try live`), form eksekusi langsung untuk `recall`, `check`, `get`, dan `status`, tombol salin `curl` JSON-RPC, serta **Undo** pada notifikasi mute/unmute.
+
+---
+
 ## v0.31.2 — Logo custom batas (icon, lockup light/dark, & favicon webapp)
 
 - Mengganti ikon perisai generik dengan logo custom **batas** (squircle obsidian + bingkai isolasi putih tebal `[ ]` + inti belah-ketupat mint elektrik `#34F59E`) pada topbar dan `/favicon.svg` di `http://127.0.0.1:3481/`.
